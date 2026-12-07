@@ -1,33 +1,72 @@
-#!/usr/bin/env python3
-"""Reapply the caption-button patch after Firefox or Zen is upgraded.
+#!/usr/bin/python3
+"""Patch Firefox caption buttons on Arch Linux.
 
-The patch lives in browser/omni.ja. Pacman replaces that file on upgrade.
-Run with no arguments to patch every known jar, or pass package names on
-stdin (one per line, as a pacman NeedsTargets hook does). A path argument
-patches that file only.
+One file. It covers Firefox and forks that install browser/omni.ja under
+/usr/lib or /opt (LibreWolf, Floorp, Zen, Waterfox, FireDragon, and the
+usual AUR packages). Flatpak and Snap are not handled.
 
-Already-patched jars are left unchanged. If the titlebar CSS no longer
-matches, the jar is not modified and the process exits 1.
+    sudo python3 kos-caption-buttons install
+
+install copies this script to /usr/local/bin and adds a pacman hook so a
+later upgrade reapplies the patch. uninstall removes both. Already-patched
+jars are left unchanged. A jar without the Firefox caption stylesheet is
+skipped. If that stylesheet no longer matches, the jar is not modified.
 """
 
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import zlib
 from pathlib import Path
 from urllib.parse import quote
 
-JARS = {
-    'firefox': Path('/usr/lib/firefox/browser/omni.ja'),
-    'zen-browser-bin': Path('/opt/zen-browser-bin/browser/omni.ja'),
-}
-CACHES = {
-    'firefox': '.cache/mozilla/firefox/*/startupCache',
-    'zen-browser-bin': '.cache/zen/*/startupCache',
-}
 CSS_NAME = b'chrome/browser/skin/classic/browser/browser.css'
 MARKER = 'kos-omni-trial'
+ROOTS = (Path('/usr/lib'), Path('/opt'))
+SKIP_APPS = {'thunderbird', 'betterbird'}
+BIN = Path('/usr/local/bin/kos-caption-buttons')
+HOOK = Path('/etc/pacman.d/hooks/zz-kos-caption-buttons.hook')
+HOOK_TEXT = """\
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/*/browser/omni.ja
+Target = opt/*/browser/omni.ja
+Target = usr/lib/*/Browser/browser/omni.ja
+Target = opt/*/Browser/browser/omni.ja
+
+[Action]
+Description = Reapplying caption buttons to Firefox-based browsers...
+When = PostTransaction
+Exec = /usr/local/bin/kos-caption-buttons
+NeedsTargets
+"""
+
+# Install directory name -> cache directory under $HOME/.cache.
+# Firefox keeps using the mozilla/firefox vendor path; several -bin packages
+# install elsewhere but still write the upstream cache directory.
+CACHE_DIRS = {
+    'firefox': ('mozilla/firefox',),
+    'firefox-bin': ('mozilla/firefox',),
+    'firefox-developer-edition': ('mozilla/firefox',),
+    'firefox-nightly': ('mozilla/firefox',),
+    'firefox-esr': ('mozilla/firefox',),
+    'librewolf-bin': ('librewolf',),
+    'floorp-bin': ('floorp',),
+    'zen-browser': ('zen',),
+    'zen-browser-bin': ('zen',),
+    'waterfox-bin': ('waterfox',),
+    'waterfox-current-bin': ('waterfox',),
+    'firedragon-bin': ('firedragon',),
+    'mullvad-browser': ('mullvad-browser', 'mullvad'),
+    'mullvad-browser-bin': ('mullvad-browser', 'mullvad'),
+    'tor-browser': ('tor-browser',),
+    'tor-browser-bin': ('tor-browser',),
+    'icecat': ('icecat', 'mozilla/icecat'),
+}
 
 SHAPES = {
     'min': '<path d="M3.2 7h7.6" fill="none" stroke="black" stroke-opacity=".72" stroke-width="2.6" stroke-linecap="round"/>',
@@ -86,19 +125,59 @@ def icon_rule(kind):
 def parse_cd(buf):
     entries, pos = [], 0
     while pos < len(buf):
-        if buf[pos:pos+4] != b'PK\x01\x02':
+        if buf[pos:pos + 4] != b'PK\x01\x02':
             raise Mismatch(f'central directory broke at {pos}')
-        fields = struct.unpack_from('<HHHHHHIIIHHHHHII', buf, pos+4)
+        fields = struct.unpack_from('<HHHHHHIIIHHHHHII', buf, pos + 4)
         nlen, elen, clen = fields[9], fields[10], fields[11]
         entries.append(dict(
-            pos=pos, method=fields[3], crc=fields[6], csize=fields[7], usize=fields[8],
-            nlen=nlen, elen=elen, clen=clen, local=fields[15],
-            name=bytes(buf[pos+46:pos+46+nlen]),
+            pos=pos, flag=fields[2], method=fields[3], crc=fields[6],
+            csize=fields[7], usize=fields[8], nlen=nlen, elen=elen, clen=clen,
+            local=fields[15], name=bytes(buf[pos + 46:pos + 46 + nlen]),
         ))
         pos += 46 + nlen + elen + clen
     if pos != len(buf):
         raise Mismatch('central directory length does not match')
     return entries
+
+
+def open_archive(src):
+    eocd_at = src.rfind(b'PK\x05\x06')
+    if eocd_at < 0 or eocd_at != len(src) - 22:
+        raise Mismatch('not an omni.ja with a trailing end record')
+    sig, disk, cd_disk, disk_entries, count, cd_size, cd_off, comment = struct.unpack_from(
+        '<IHHHHIIH', src, eocd_at)
+    if (sig, comment, disk, cd_disk) != (0x06054b50, 0, 0, 0):
+        raise Mismatch('unsupported archive header')
+    if count == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
+        raise Mismatch('zip64 archives are not supported')
+    if disk_entries != count:
+        raise Mismatch('split archives are not supported')
+    cd = bytearray(src[cd_off:cd_off + cd_size])
+    if cd_off == 4 and src[4:8] == b'PK\x01\x02':
+        if src[cd_off + cd_size:cd_off + cd_size + 4] != b'PK\x05\x06':
+            raise Mismatch('missing the leading end record')
+        kind = 'optimized'
+        cursor = cd_off + cd_size + 22
+        data_end = len(src) - 22
+    elif src[:4] == b'PK\x03\x04' and src[cd_off:cd_off + 4] == b'PK\x01\x02':
+        kind = 'standard'
+        cursor = 0
+        data_end = cd_off
+    else:
+        raise Mismatch('unrecognized omni.ja layout')
+    entries = parse_cd(cd)
+    if len(entries) != count:
+        raise Mismatch('central directory count does not match')
+    for entry in sorted(entries, key=lambda item: item['local']):
+        if entry['flag'] & 0x8:
+            raise Mismatch('zip data descriptors are not supported')
+        if entry['local'] != cursor:
+            raise Mismatch('archive entries are not contiguous')
+        nlen, elen = struct.unpack_from('<HH', src, entry['local'] + 26)
+        cursor = entry['local'] + 30 + nlen + elen + entry['csize']
+    if cursor != data_end:
+        raise Mismatch('archive data does not end where expected')
+    return kind, cd, entries, cd_off, cd_size, count
 
 
 def restyle(css):
@@ -118,52 +197,7 @@ def restyle(css):
     return out
 
 
-def clear_cache(package):
-    pattern = CACHES.get(package)
-    if pattern is None:
-        return
-    homes = [p for p in Path('/home').iterdir() if p.is_dir()]
-    root = Path('/root')
-    if root.is_dir():
-        homes.append(root)
-    for home in homes:
-        for cache in home.glob(pattern):
-            try:
-                cache.resolve().relative_to(home.resolve())
-            except ValueError:
-                continue
-            if cache.is_dir() and cache.name == 'startupCache':
-                shutil.rmtree(cache)
-                print(f'removed {cache}')
-
-
-def patch(path, package=None):
-    path = Path(path)
-    if not path.is_file():
-        raise Mismatch(f'{path} is not a file')
-    src = path.read_bytes()
-    eocd_at = src.rfind(b'PK\x05\x06')
-    if eocd_at < 0 or eocd_at != len(src) - 22:
-        raise Mismatch(f'{path} is not an optimized omni.ja')
-    sig, _, _, _, count, cd_size, cd_off, comment = struct.unpack_from('<IHHHHIIH', src, eocd_at)
-    if (sig, comment, cd_off) != (0x06054b50, 0, 4):
-        raise Mismatch(f'{path} has an unexpected archive header')
-    cd = bytearray(src[cd_off:cd_off + cd_size])
-    if src[cd_off + cd_size:cd_off + cd_size + 4] != b'PK\x05\x06':
-        raise Mismatch(f'{path} is missing the leading end record')
-    entries = parse_cd(cd)
-    target = next((e for e in entries if e['name'] == CSS_NAME), None)
-    if target is None or target['method'] != 0:
-        raise Mismatch(f'{path} has no stored {CSS_NAME.decode()}')
-    nlen, elen = struct.unpack_from('<HH', src, target['local'] + 26)
-    start = target['local'] + 30 + nlen + elen
-    css = src[start:start + target['csize']].decode('utf-8')
-    rewritten = restyle(css)
-    if rewritten is None:
-        print(f'skip {path}')
-        return False
-    new = rewritten.encode('utf-8')
-    crc = zlib.crc32(new) & 0xffffffff
+def rebuild(src, kind, cd, entries, target, new, crc, cd_off, cd_size, count):
     delta = len(new) - target['csize']
     struct.pack_into('<III', cd, target['pos'] + 16, crc, len(new), len(new))
     for entry in entries:
@@ -172,8 +206,8 @@ def patch(path, package=None):
     blob = bytearray()
     for entry in sorted(entries, key=lambda item: item['local']):
         loc = entry['local']
-        ln, le = struct.unpack_from('<HH', src, loc + 26)
-        data_at = loc + 30 + ln + le
+        nlen, elen = struct.unpack_from('<HH', src, loc + 26)
+        data_at = loc + 30 + nlen + elen
         header = bytearray(src[loc:data_at])
         if entry['name'] == CSS_NAME:
             struct.pack_into('<III', header, 14, crc, len(new), len(new))
@@ -181,53 +215,248 @@ def patch(path, package=None):
         else:
             payload = src[data_at:data_at + entry['csize']]
         blob += header + payload
-    out = src[:cd_off] + bytes(cd) + src[cd_off + cd_size:cd_off + cd_size + 22] + bytes(blob) + src[-22:]
+    if kind == 'optimized':
+        out = (
+            src[:cd_off]
+            + bytes(cd)
+            + src[cd_off + cd_size:cd_off + cd_size + 22]
+            + bytes(blob)
+            + src[-22:]
+        )
+        expect_off = 4
+    else:
+        eocd = bytearray(src[-22:])
+        struct.pack_into('<I', eocd, 16, len(blob))
+        out = bytes(blob) + bytes(cd) + bytes(eocd)
+        expect_off = len(blob)
     check = struct.unpack_from('<IHHHHIIH', out, len(out) - 22)
-    if (check[0], check[4], check[5], check[6], check[7]) != (0x06054b50, count, cd_size, 4, 0):
+    if (check[0], check[4], check[5], check[6], check[7]) != (
+            0x06054b50, count, cd_size, expect_off, 0):
         raise Mismatch('rebuilt archive header is inconsistent')
     if out.count(b'stroke-width%3D%222.6%22') != 2 or b'--titlebar-button-size: 14px' not in out:
         raise Mismatch('rebuilt caption glyphs are incomplete')
+    return out
+
+
+def app_dir(path):
+    browser = path.parent
+    if browser.name.lower() == 'browser' and browser.parent.name == 'Browser':
+        return browser.parent.parent
+    return browser.parent
+
+
+def system_jar(path):
+    resolved = path.resolve()
+    for root in ROOTS:
+        try:
+            resolved.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def cache_patterns(path):
+    name = app_dir(path).name
+    dirs = CACHE_DIRS.get(name)
+    if dirs is None:
+        dirs = ('mozilla/firefox',) if name.startswith('firefox') else (name,)
+    return [f'{item}/*/startupCache' for item in dirs]
+
+
+def clear_cache(path):
+    if not system_jar(path):
+        return
+    homes = [item for item in Path('/home').iterdir() if item.is_dir()]
+    root = Path('/root')
+    if root.is_dir():
+        homes.append(root)
+    for home in homes:
+        cache_home = home / '.cache'
+        for pattern in cache_patterns(path):
+            for cache in cache_home.glob(pattern):
+                try:
+                    cache.resolve().relative_to(cache_home.resolve())
+                except ValueError:
+                    continue
+                if cache.is_symlink() or not cache.is_dir() or cache.name != 'startupCache':
+                    continue
+                shutil.rmtree(cache)
+                print(f'removed {cache}')
+
+
+def patch(path):
+    path = Path(path)
+    if not path.is_file():
+        raise Mismatch(f'{path} is not a file')
+    src = path.read_bytes()
+    kind, cd, entries, cd_off, cd_size, count = open_archive(src)
+    target = next((entry for entry in entries if entry['name'] == CSS_NAME), None)
+    if target is None:
+        print(f'skip {path}: no browser chrome stylesheet')
+        return False
+    if target['method'] != 0:
+        raise Mismatch(f'{CSS_NAME.decode()} is compressed')
+    nlen, elen = struct.unpack_from('<HH', src, target['local'] + 26)
+    start = target['local'] + 30 + nlen + elen
+    css = src[start:start + target['csize']].decode('utf-8')
+    rewritten = restyle(css)
+    if rewritten is None:
+        print(f'skip {path}')
+        return False
+    out = rebuild(
+        src, kind, cd, entries, target, rewritten.encode('utf-8'),
+        zlib.crc32(rewritten.encode('utf-8')) & 0xffffffff,
+        cd_off, cd_size, count,
+    )
     temporary = path.with_name(path.name + '.kos-new')
     temporary.write_bytes(out)
     os.chmod(temporary, path.stat().st_mode & 0o777)
     os.replace(temporary, path)
     print(f'patched {path}')
-    if package:
-        clear_cache(package)
     return True
+
+
+def discover():
+    found = []
+    for root in ROOTS:
+        if not root.is_dir():
+            continue
+        for pattern in ('*/browser/omni.ja', '*/Browser/browser/omni.ja'):
+            for jar in root.glob(pattern):
+                if jar.is_file() and app_dir(jar).name.lower() not in SKIP_APPS:
+                    found.append(jar)
+    return sorted(set(found))
+
+
+def jars_owned_by(package):
+    try:
+        result = subprocess.run(
+            ['pacman', '-Qlq', package], capture_output=True, text=True, check=False)
+    except OSError:
+        return []
+    if result.returncode != 0:
+        return []
+    return [
+        Path(line) for line in result.stdout.splitlines()
+        if line.endswith('/browser/omni.ja') and app_dir(Path(line)).name.lower() not in SKIP_APPS
+    ]
+
+
+def jars_from_token(token):
+    candidate = Path(token)
+    rooted = candidate if candidate.is_absolute() else Path('/') / token
+    if candidate.is_file():
+        return [candidate]
+    if rooted.is_file():
+        return [rooted]
+    if '/' in token or token.endswith('.ja'):
+        return [rooted]
+    return jars_owned_by(token)
 
 
 def selected():
     if len(sys.argv) > 1:
-        return [(None, Path(arg)) for arg in sys.argv[1:]]
-    names = []
-    if not sys.stdin.isatty():
-        names = [line.strip() for line in sys.stdin if line.strip()]
-    if not names:
-        names = list(JARS)
-    missing = [name for name in names if name not in JARS]
-    for name in missing:
-        print(f'ignore {name}', file=sys.stderr)
-    return [(name, JARS[name]) for name in names if name in JARS]
+        tokens = sys.argv[1:]
+    elif not sys.stdin.isatty():
+        tokens = [line.strip() for line in sys.stdin if line.strip()]
+    else:
+        tokens = []
+    if not tokens:
+        return discover()
+    jars = []
+    for token in tokens:
+        matched = jars_from_token(token)
+        if not matched:
+            print(f'ignore {token}', file=sys.stderr)
+            continue
+        jars.extend(matched)
+    return jars
 
 
-def main():
+def patch_all():
     failed = False
     found = False
-    for package, path in selected():
-        if package and not path.exists():
+    targets = selected()
+    if not targets:
+        print('no Firefox browser archives found', file=sys.stderr)
+        return 1
+    for path in targets:
+        if not path.exists():
             print(f'missing {path}', file=sys.stderr)
             failed = True
             continue
         found = True
         try:
-            patch(path, package)
-        except (Mismatch, OSError) as exc:
+            if patch(path):
+                clear_cache(path)
+        except (Mismatch, OSError, UnicodeError) as exc:
             print(f'failed {path}: {exc}', file=sys.stderr)
             failed = True
     if not found or failed:
         return 1
     return 0
+
+
+def require_root():
+    if os.geteuid() != 0:
+        print('需要 root：sudo python3 kos-caption-buttons install', file=sys.stderr)
+        return False
+    return True
+
+
+def place(dest, write):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(dest.name + '.kos-new')
+    try:
+        write(temporary)
+        os.chmod(temporary, 0o755 if dest == BIN else 0o644)
+        os.chown(temporary, 0, 0)
+        os.replace(temporary, dest)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def install():
+    if not require_root():
+        return 1
+    source = Path(__file__).resolve()
+
+    def write_script(temporary):
+        shutil.copyfile(source, temporary)
+
+    place(BIN, write_script)
+    place(HOOK, lambda temporary: temporary.write_text(HOOK_TEXT))
+    print(f'installed {BIN}')
+    print(f'installed {HOOK}')
+    del sys.argv[1]
+    return patch_all()
+
+
+def uninstall():
+    if not require_root():
+        return 1
+    for path in (HOOK, BIN):
+        if path.is_symlink() or path.exists():
+            path.unlink()
+            print(f'removed {path}')
+        else:
+            print(f'absent {path}')
+    print('已打过的按钮会留到该浏览器下次升级，之后不再自动重打。')
+    return 0
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ''
+    if cmd in ('-h', '--help', 'help'):
+        print(__doc__.strip())
+        return 0
+    if cmd == 'install':
+        return install()
+    if cmd == 'uninstall':
+        return uninstall()
+    return patch_all()
 
 
 if __name__ == '__main__':
