@@ -37,9 +37,11 @@ Thunderbird、Betterbird 和 Wine 的 Gecko 不在范围内。Flatpak 和 Snap �
 
 ## 旧补丁迁移
 
-旧版脚本写入的 `kos-omni-trial` 补丁会在下一次运行时迁移到当前主题。旧补丁必须完整可识别；如果 HOVER 块或某个按钮规则被手改，工具会报告原因并跳过写入，不会覆盖用户修改。
+工具只迁移能精确识别的历史补丁，包括完整的 `kos-omni-trial` 和 `31665fc` 发布的 NextKDE 主题块。迁移只替换工具管理的规则，保留其余 CSS。手改过的主题、未知主题以及标记缺失、重复或倒置的情况会报告原因并保留原归档。同一批次的其他归档会继续检查。
 
-已经采用当前主题的归档重复运行时直接跳过，文件保持逐字节不变。
+结构有效、且主题块完整匹配当前版本的归档会直接跳过，文件保持逐字节不变。
+
+Mozilla 优化归档的前四字节是从文件开头计算的预读长度。修改预读区内的 CSS 时，工具会调整边界并重新解析输出，确认预读区仍覆盖相同的完整条目。如果旧版脚本留下的边界落在某个条目内部，工具会报告无效边界并保留归档。浏览器升级换入干净归档后，hook 可以重新应用主题。[Mozilla JarWriter 格式实现](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/python/mozbuild/mozpack/mozjar.py)
 
 ## 卸载
 
@@ -49,35 +51,31 @@ sudo python3 kos-caption-buttons uninstall
 
 会删除 `/usr/local/bin/kos-caption-buttons` 和 pacman hook。已经打进 `omni.ja` 的按钮会保留，直到该浏览器下次升级；升级后不再自动重打。
 
-## 已验证范围
+## 测试
 
-自动化测试在临时副本上完成，没有改动本机浏览器：
+### 仓库内自动化测试
 
-- Firefox 161.0.1-1.1（Mozilla 优化布局）：首次应用、重复执行、旧补丁迁移、模拟升级。
-- Zen Browser 1.25.1b-1（Mozilla 优化布局）：同上。
-- Floorp 12.21.4-1（普通 zip 布局）：同上。
+在仓库根目录运行以下命令。测试只使用 Python 3 标准库和临时目录，可离线运行，无需 root 或已安装的浏览器。
 
-测试覆盖：
+```sh
+python3 -B -m unittest discover -s tests -v
+```
 
-- 首次应用后主题标记、颜色、尺寸、SVG 和悬停规则齐全，旧标记和原生符号图标消失。
-- 重复执行返回跳过，归档逐字节相同。
-- 旧补丁迁移后主题正确，旧标记为 0。
-- 未知结构（缺少某条按钮规则）、手改旧补丁、只剩部分旧标记：拒绝写入，原归档字节不变。
-- 除 `browser.css` 外的所有条目 payload 保持不变。
-- 优化布局的前 4 字节前缀保留，中央目录偏移和条目连续性由重新解析归档验证。
-- 用干净样本替换已打补丁归档，再以 stdin 传入路径（模拟 pacman hook），主题重新应用成功。
+测试通过 CLI 覆盖普通 ZIP 和 Mozilla 优化归档的首次应用、逐字节幂等、历史补丁迁移、手改主题与异常标记的保护、批量失败后继续处理，以及通过 stdin 模拟 pacman 升级。优化归档样本覆盖 CSS 位于预读区中间、末尾和区外的情形，并检查重建后的中央目录、条目内容和 CRC。冻结的 CSS 样本来自 `db0470d`（`kos-omni-trial`）、`31665fc`（旧 NextKDE）和 `c84a64a`（当前外观的预期输出）。
 
-视觉验证在隔离的 Xvfb 会话中进行，使用打过补丁的 Firefox 161 副本：
+### 真实浏览器归档验证记录
+
+Firefox 161.0.1-1.1 和 Zen Browser 1.25.1b-1 使用 Mozilla 优化布局，Floorp 12.21.4-1 使用普通 ZIP。三种软件包的临时归档副本均通过首次应用、重复执行、有效布局下的旧主题迁移和 stdin 模拟升级，其他条目的原始 payload 保持一致。Firefox 和 Zen 的预读条目集合保持一致，旧脚本留下无效预读边界的副本也验证了拒绝写入。
+
+### 桌面视觉验证
+
+此前使用打过补丁的 Firefox 161 副本在隔离的 Xvfb 会话中观察到以下行为。
 
 - 默认状态显示黄、绿、红三个圆点，位置和 28px 间距正确。
 - 鼠标进入按钮组后，三个圆点都出现对应符号；移开后符号消失。
 - 点击圆点外围 10px 处仍能触发关闭，28px 按钮命中区域有效。
 
-未实测：
-
-- LibreWolf、Waterfox、FireDragon、Mullvad Browser、Tor Browser、IceCat 等分支没有在真实安装上运行过。它们使用同一套 `browser.css` 结构时应当可用，但未逐个验证。
-- Flatpak 和 Snap 不支持。
-- 失焦灰色、最大化/还原图形、标题栏空白处拖动没有实测。Xvfb 中没有窗口管理器，无法触发 `sizemode`、窗口失活状态和拖动。这些需要在 KDE 会话里用真实窗口确认。
+仍待 KDE 桌面确认的行为包括窗口失焦变灰、最大化与还原图形切换，以及从标题栏空白处拖动窗口。LibreWolf、Waterfox、FireDragon、Mullvad Browser、Tor Browser 和 IceCat 等分支仍待真实安装验证。
 
 ## 上游与许可
 

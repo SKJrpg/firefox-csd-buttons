@@ -19,6 +19,7 @@ and tools/integration/firefox_buttons.py, licensed GPL-3.0-or-later.
 """
 
 import fcntl
+import hashlib
 import os
 import select
 import shutil
@@ -79,6 +80,11 @@ CACHE_DIRS = {
 # Copyright (C) NextKde contributors, GPL-3.0-or-later.
 THEME_BEGIN = '/* NextKde Firefox buttons: begin */'
 THEME_END = '/* NextKde Firefox buttons: end */'
+# SHA-256 of the exact UTF-8 block (including both markers) from 31665fc.
+# Keep this independent of the current renderer and its SVGs.
+HISTORICAL_THEME_HASHES = {
+    'd0365187b38d2cc0a080610a0d960bdef436e4a50daaa787d45c640b372e12da',
+}
 THEME_TEMPLATE = '''\
 /* Style Firefox's existing browser-chrome buttons. No replacement widgets. */
 @-moz-document url("chrome://browser/content/browser.xhtml") {
@@ -228,39 +234,43 @@ def migrate_legacy(css):
             raise Mismatch(f'legacy patch is modified or incomplete ({kind} button)')
         out = out.replace(rule, line, 1)
     if LEGACY_MARKER in out or '--caption-glyph' in out:
-        raise Mismatch('legacy patch left markers behind')
+        raise Mismatch('legacy patch is modified or incomplete (unexpected legacy rules remain)')
     return out
 
 
 def check_theme(css):
-    if css.count(THEME_BEGIN) != 1 or css.count(THEME_END) != 1:
-        raise Mismatch('theme block markers are incomplete')
+    for label, marker in (('begin', THEME_BEGIN), ('end', THEME_END)):
+        count = css.count(marker)
+        if count == 0:
+            raise Mismatch(f'missing theme {label} marker')
+        if count > 1:
+            raise Mismatch(f'duplicate theme {label} marker')
     start = css.index(THEME_BEGIN)
-    end = css.index(THEME_END, start) + len(THEME_END)
-    if LEGACY_MARKER in css:
-        raise Mismatch('legacy patch is still present next to the theme')
-    if 'window-close-symbolic' in css:
-        raise Mismatch('symbolic caption icon remains next to the theme')
+    end = css.index(THEME_END)
+    if end < start:
+        raise Mismatch('theme end marker precedes begin marker')
+    end += len(THEME_END)
+    block = css[start:end]
     current = render_theme()
-    if css[start:end] == current:
+    if block == current:
         return None
-    # The block is ours. Replace an older revision in place, keeping whatever
-    # surrounds it so a themed jar can follow script updates.
+    if hashlib.sha256(block.encode('utf-8')).hexdigest() not in HISTORICAL_THEME_HASHES:
+        raise Mismatch('unrecognized or modified theme block')
     return css[:start] + current + css[end:]
 
 
 def rewrite(css):
     if THEME_BEGIN in css or THEME_END in css:
         return check_theme(css)
-    if LEGACY_MARKER in css:
+    if GLYPH_LINE in css or '--kos-button-glyph:' in css:
+        raise Mismatch('missing both theme markers')
+    if LEGACY_MARKER in css or '--caption-glyph' in css:
         css = migrate_legacy(css)
     for kind, line in LINES.items():
         if css.count(line) != 1:
             raise Mismatch(f'{kind} button rule appears {css.count(line)} times')
     if css.count(ANCHOR) != 1:
         raise Mismatch('restore-anchor rule is missing')
-    if LEGACY_MARKER in css or '--caption-glyph' in css:
-        raise Mismatch('unrecognized caption patch remains')
     out = css
     for line in LINES.values():
         out = out.replace(line, GLYPH_LINE, 1)
@@ -272,24 +282,31 @@ def rewrite(css):
 def parse_cd(buf):
     entries, pos = [], 0
     while pos < len(buf):
+        if len(buf) - pos < 46:
+            raise Mismatch(f'truncated central directory header at {pos}')
         if buf[pos:pos + 4] != b'PK\x01\x02':
             raise Mismatch(f'central directory broke at {pos}')
         fields = struct.unpack_from('<HHHHHHIIIHHHHHII', buf, pos + 4)
         nlen, elen, clen = fields[9], fields[10], fields[11]
+        end = pos + 46 + nlen + elen + clen
+        if not nlen or end > len(buf):
+            raise Mismatch(f'invalid central directory entry length at {pos}')
+        if fields[12]:
+            raise Mismatch('split archives are not supported')
+        if 0xFFFFFFFF in (fields[7], fields[8], fields[15]):
+            raise Mismatch('zip64 archives are not supported')
         entries.append(dict(
             pos=pos, flag=fields[2], method=fields[3], crc=fields[6],
-            csize=fields[7], usize=fields[8], nlen=nlen, elen=elen, clen=clen,
+            csize=fields[7], usize=fields[8],
             local=fields[15], name=bytes(buf[pos + 46:pos + 46 + nlen]),
         ))
-        pos += 46 + nlen + elen + clen
-    if pos != len(buf):
-        raise Mismatch('central directory length does not match')
+        pos = end
     return entries
 
 
 def open_archive(src):
-    eocd_at = src.rfind(b'PK\x05\x06')
-    if eocd_at < 0 or eocd_at != len(src) - 22:
+    eocd_at = len(src) - 22
+    if eocd_at < 0 or src[eocd_at:eocd_at + 4] != b'PK\x05\x06':
         raise Mismatch('not an omni.ja with a trailing end record')
     sig, disk, cd_disk, disk_entries, count, cd_size, cd_off, comment = struct.unpack_from(
         '<IHHHHIIH', src, eocd_at)
@@ -299,95 +316,116 @@ def open_archive(src):
         raise Mismatch('zip64 archives are not supported')
     if disk_entries != count:
         raise Mismatch('split archives are not supported')
-    cd = bytearray(src[cd_off:cd_off + cd_size])
+    cd_end = cd_off + cd_size
+    if cd_end > eocd_at:
+        raise Mismatch('central directory extends past the trailing end record')
     if cd_off == 4 and src[4:8] == b'PK\x01\x02':
-        if src[cd_off + cd_size:cd_off + cd_size + 4] != b'PK\x05\x06':
+        if src[cd_end:cd_end + 4] != b'PK\x05\x06':
             raise Mismatch('missing the leading end record')
-        kind = 'optimized'
-        cursor = cd_off + cd_size + 22
-        data_end = len(src) - 22
+        cursor = cd_end + 22
+        if cursor > eocd_at or src[cd_end:cursor] != src[eocd_at:]:
+            raise Mismatch('optimized archive end records differ')
+        # Mozilla's JarWriter writes the byte length from offset zero through
+        # the last preloaded entry. Older optimized archives can use zero.
+        preload, = struct.unpack_from('<I', src)
+        data_end = eocd_at
     elif src[:4] == b'PK\x03\x04' and src[cd_off:cd_off + 4] == b'PK\x01\x02':
-        kind = 'standard'
+        if cd_end != eocd_at:
+            raise Mismatch('standard ZIP central directory does not end at the end record')
+        preload = None
         cursor = 0
         data_end = cd_off
     else:
         raise Mismatch('unrecognized omni.ja layout')
+    cd = bytearray(src[cd_off:cd_end])
     entries = parse_cd(cd)
     if len(entries) != count:
         raise Mismatch('central directory count does not match')
+    valid_boundary = preload in (None, 0)
     for entry in sorted(entries, key=lambda item: item['local']):
         if entry['flag'] & 0x8:
             raise Mismatch('zip data descriptors are not supported')
         if entry['local'] != cursor:
             raise Mismatch('archive entries are not contiguous')
-        nlen, elen = struct.unpack_from('<HH', src, entry['local'] + 26)
-        cursor = entry['local'] + 30 + nlen + elen + entry['csize']
+        if cursor + 30 > data_end or src[cursor:cursor + 4] != b'PK\x03\x04':
+            raise Mismatch(f'invalid local header at {cursor}')
+        flag, method, _, _, crc, csize, usize, nlen, elen = struct.unpack_from(
+            '<HHHHIIIHH', src, cursor + 6)
+        name_at = cursor + 30
+        entry['data'] = name_at + nlen + elen
+        cursor = entry['data'] + csize
+        if cursor > data_end:
+            raise Mismatch('archive entry extends past the end of local file data')
+        if (flag, method, crc, csize, usize, src[name_at:name_at + nlen]) != (
+                entry['flag'], entry['method'], entry['crc'], entry['csize'],
+                entry['usize'], entry['name']):
+            raise Mismatch(f"local header disagrees with central directory for {entry['name']!r}")
+        if cursor == preload:
+            valid_boundary = True
     if cursor != data_end:
         raise Mismatch('archive data does not end where expected')
-    return kind, cd, entries, cd_off, cd_size, count
+    if not valid_boundary:
+        raise Mismatch(f'preload boundary {preload} is not at the end of an archive entry')
+    return cd, entries, cd_off, preload
 
 
 def css_bytes(src, entry):
-    nlen, elen = struct.unpack_from('<HH', src, entry['local'] + 26)
-    start = entry['local'] + 30 + nlen + elen
+    start = entry['data']
     return src[start:start + entry['csize']]
 
 
-def rebuild(src, kind, cd, entries, target, new, crc, cd_off, cd_size, count):
+def rebuild(src, cd, entries, target, new, cd_off, preload):
     delta = len(new) - target['csize']
+    data_end = cd_off if preload is None else len(src) - 22
+    if data_end + delta >= 0xFFFFFFFF:
+        raise Mismatch('rebuilt archive requires zip64')
+    crc = zlib.crc32(new)
     struct.pack_into('<III', cd, target['pos'] + 16, crc, len(new), len(new))
     for entry in entries:
         if entry['local'] > target['local']:
             struct.pack_into('<I', cd, entry['pos'] + 42, entry['local'] + delta)
-    blob = bytearray()
-    for entry in sorted(entries, key=lambda item: item['local']):
-        loc = entry['local']
-        nlen, elen = struct.unpack_from('<HH', src, loc + 26)
-        data_at = loc + 30 + nlen + elen
-        header = bytearray(src[loc:data_at])
-        if entry['name'] == CSS_NAME:
-            struct.pack_into('<III', header, 14, crc, len(new), len(new))
-            payload = new
-        else:
-            payload = src[data_at:data_at + entry['csize']]
-        blob += header + payload
-    if kind == 'optimized':
-        out = (
-            src[:cd_off]
-            + bytes(cd)
-            + src[cd_off + cd_size:cd_off + cd_size + 22]
-            + bytes(blob)
-            + src[-22:]
-        )
-        expect_off = 4
-    else:
-        eocd = bytearray(src[-22:])
-        struct.pack_into('<I', eocd, 16, len(blob))
-        out = bytes(blob) + bytes(cd) + bytes(eocd)
-        expect_off = len(blob)
-    check = struct.unpack_from('<IHHHHIIH', out, len(out) - 22)
-    if (check[0], check[4], check[5], check[6], check[7]) != (
-            0x06054b50, count, cd_size, expect_off, 0):
-        raise Mismatch('rebuilt archive header is inconsistent')
-    return out
+    data_at = target['data']
+    header = bytearray(src[target['local']:data_at])
+    struct.pack_into('<III', header, 14, crc, len(new), len(new))
+    view = memoryview(src)
+    eocd = bytearray(src[-22:])
+    if preload is not None:
+        cd_end = cd_off + len(cd)
+        # The boundary is exclusive, so a target that ends there is preloaded.
+        boundary = preload + delta if target['local'] < preload else preload
+        return b''.join((
+            struct.pack('<I', boundary), cd, view[cd_end:cd_end + 22],
+            view[cd_end + 22:target['local']], header, new,
+            view[data_at + target['csize']:data_end], eocd,
+        ))
+    struct.pack_into('<I', eocd, 16, cd_off + delta)
+    return b''.join((
+        view[:target['local']], header, new,
+        view[data_at + target['csize']:data_end], cd, eocd,
+    ))
 
 
-def verify(out, expected):
-    _, _, entries, _, _, _ = open_archive(out)
+def verify(out, expected, expected_cd, old_entries, old_preload):
+    cd, entries, _, preload = open_archive(out)
+    if cd != expected_cd or (preload is None) != (old_preload is None):
+        raise Mismatch('rebuilt archive layout or central directory differs')
+    if preload is not None:
+        # Compare central directory positions, which identify entries even if
+        # two entries have the same name.
+        before = [entry['pos'] for entry in old_entries if entry['local'] < old_preload]
+        after = [entry['pos'] for entry in entries if entry['local'] < preload]
+        if before != after:
+            raise Mismatch('rebuilt preload boundary covers different entries')
     target = next((entry for entry in entries if entry['name'] == CSS_NAME), None)
     if target is None:
         raise Mismatch('rebuilt archive has no browser chrome stylesheet')
     data = css_bytes(out, target)
-    if data.decode('utf-8') != expected:
+    if data != expected:
         raise Mismatch('rebuilt browser chrome stylesheet differs from the theme')
-    if target['crc'] != (zlib.crc32(data) & 0xffffffff):
+    if target['crc'] != zlib.crc32(data):
         raise Mismatch('rebuilt browser chrome stylesheet CRC is wrong')
-    if target['csize'] != len(data) or target['usize'] != len(data):
-        raise Mismatch('rebuilt browser chrome stylesheet size is wrong')
-    if LEGACY_MARKER.encode() in out:
-        raise Mismatch('legacy markers survived the rebuild')
-    if out.count(THEME_BEGIN.encode()) != 1 or out.count(THEME_END.encode()) != 1:
-        raise Mismatch('theme markers are missing from the rebuilt archive')
+    if target['method'] != 0 or target['csize'] != len(data) or target['usize'] != len(data):
+        raise Mismatch('rebuilt browser chrome stylesheet method or size is wrong')
 
 
 def app_dir(path):
@@ -442,26 +480,28 @@ def patch(path):
     if not path.is_file():
         raise Mismatch(f'{path} is not a file')
     src = path.read_bytes()
-    kind, cd, entries, cd_off, cd_size, count = open_archive(src)
-    target = next((entry for entry in entries if entry['name'] == CSS_NAME), None)
-    if target is None:
+    cd, entries, cd_off, preload = open_archive(src)
+    targets = [entry for entry in entries if entry['name'] == CSS_NAME]
+    if not targets:
         print(f'skip {path}: no browser chrome stylesheet')
         return False
+    if len(targets) != 1:
+        raise Mismatch('archive contains multiple browser chrome stylesheets')
+    target = targets[0]
     if target['method'] != 0:
         raise Mismatch(f'{CSS_NAME.decode()} is compressed')
-    nlen, elen = struct.unpack_from('<HH', src, target['local'] + 26)
-    start = target['local'] + 30 + nlen + elen
-    css = src[start:start + target['csize']].decode('utf-8')
-    rewritten = rewrite(css)
+    data = css_bytes(src, target)
+    if target['flag'] & 1 or target['usize'] != len(data):
+        raise Mismatch('invalid stored browser chrome stylesheet')
+    if target['crc'] != zlib.crc32(data):
+        raise Mismatch('browser chrome stylesheet CRC is wrong')
+    rewritten = rewrite(data.decode('utf-8'))
     if rewritten is None:
         print(f'skip {path}')
         return False
     new = rewritten.encode('utf-8')
-    out = rebuild(
-        src, kind, cd, entries, target, new,
-        zlib.crc32(new) & 0xffffffff, cd_off, cd_size, count,
-    )
-    verify(out, rewritten)
+    out = rebuild(src, cd, entries, target, new, cd_off, preload)
+    verify(out, new, cd, entries, preload)
     temporary = path.with_name(path.name + '.kos-new')
     temporary.write_bytes(out)
     os.chmod(temporary, path.stat().st_mode & 0o777)

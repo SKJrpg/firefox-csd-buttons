@@ -1,0 +1,72 @@
+/* User stylesheet before the caption rules. */
+:root { --user-accent: rebeccapurple; }
+
+.titlebar-min > .toolbarbutton-icon {
+    background-image: var(--kos-visible-glyph, var(--kos-button-glyph));
+}
+.titlebar-max > .toolbarbutton-icon {
+    background-image: var(--kos-visible-glyph, var(--kos-button-glyph));
+}
+.titlebar-restore > .toolbarbutton-icon {
+    background-image: var(--kos-visible-glyph, var(--kos-button-glyph));
+}
+.titlebar-close > .toolbarbutton-icon {
+    background-image: var(--kos-visible-glyph, var(--kos-button-glyph));
+}
+/* NextKde Firefox buttons: begin */
+/* Style Firefox's existing browser-chrome buttons. No replacement widgets. */
+@-moz-document url("chrome://browser/content/browser.xhtml") {
+  :root#main-window[customtitlebar] .titlebar-buttonbox {
+    align-items: center !important;
+    gap: 0 !important;
+    padding-inline: 8px !important;
+  }
+  :root#main-window[customtitlebar] .titlebar-button:is(.titlebar-close, .titlebar-min, .titlebar-max, .titlebar-restore) {
+    -moz-window-dragging: no-drag !important;
+    appearance: none !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 7px !important;
+    min-width: 28px !important;
+    width: 28px !important;
+    height: 28px !important;
+    color: black !important;
+  }
+  :root#main-window[customtitlebar] .titlebar-button > .toolbarbutton-icon {
+    appearance: none !important;
+    list-style-image: none !important;
+    box-sizing: border-box !important;
+    width: 14px !important;
+    height: 14px !important;
+    padding: 0 !important;
+    border-radius: 50% !important;
+    border: .75px solid var(--kos-button-border) !important;
+    background-color: var(--kos-button-color) !important;
+    background-image: var(--kos-visible-glyph, var(--kos-button-glyph)) !important;
+    background-size: 100% 100% !important;
+    background-position: center !important;
+    background-repeat: no-repeat !important;
+    opacity: 1 !important;
+  }
+  .titlebar-close { --kos-button-color: #ff5f57; --kos-button-border: #e0443e; --kos-button-glyph: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2014%2014%22%3E%3Cpath%20d%3D%22M3.92%203.92L10.08%2010.08M10.08%203.92L3.92%2010.08%22%20stroke%3D%22black%22%20stroke-opacity%3D%22.627%22%20stroke-width%3D%222.24%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E"); }
+  .titlebar-min { --kos-button-color: #febc2e; --kos-button-border: #dea123; --kos-button-glyph: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2014%2014%22%3E%3Cpath%20d%3D%22M3.92%207H10.08%22%20stroke%3D%22black%22%20stroke-opacity%3D%22.627%22%20stroke-width%3D%222.24%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E"); }
+  .titlebar-max, .titlebar-restore { --kos-button-color: #28c840; --kos-button-border: #1aab29; --kos-button-glyph: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2014%2014%22%3E%3Cpath%20d%3D%22M3.22%203.22H8.66L3.22%208.66ZM10.78%2010.78H5.34L10.78%205.34Z%22%20fill%3D%22black%22%20fill-opacity%3D%22.753%22%2F%3E%3C%2Fsvg%3E"); }
+  :root[sizemode="maximized"] .titlebar-max, .titlebar-restore { --kos-button-glyph: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2014%2014%22%3E%3Cpath%20d%3D%22M6.77%206.77H1.33L6.77%201.33ZM7.23%207.23H12.67L7.23%2012.67Z%22%20fill%3D%22black%22%20fill-opacity%3D%22.753%22%2F%3E%3C%2Fsvg%3E"); }
+  :root:-moz-window-inactive .titlebar-button {
+    --kos-button-color: #9a9a9e;
+    --kos-button-border: #828286;
+  }
+  :root#main-window[customtitlebar] .titlebar-button:hover > .toolbarbutton-icon { filter: brightness(1.06); }
+  :root#main-window[customtitlebar] .titlebar-button:active > .toolbarbutton-icon { filter: brightness(.9); }
+  .titlebar-buttonbox { --kos-visible-glyph: none; }
+  .titlebar-buttonbox:is(:hover, :focus-within) .titlebar-button { --kos-visible-glyph: var(--kos-button-glyph); }
+}
+/* NextKde Firefox buttons: end */
+.titlebar-return-to-opener {
+    color: inherit;
+}
+
+/* User stylesheet after the caption rules. */
+#navigator-toolbox { border-color: var(--user-accent); }

@@ -1,0 +1,21 @@
+/* User stylesheet before the caption rules. */
+:root { --user-accent: rebeccapurple; }
+
+.titlebar-min > .toolbarbutton-icon {
+    background-image: -moz-symbolic-icon(window-minimize-symbolic);
+}
+.titlebar-max > .toolbarbutton-icon {
+    background-image: -moz-symbolic-icon(window-maximize-symbolic);
+}
+.titlebar-restore > .toolbarbutton-icon {
+    background-image: -moz-symbolic-icon(window-restore-symbolic);
+}
+.titlebar-close > .toolbarbutton-icon {
+    background-image: -moz-symbolic-icon(window-close-symbolic);
+}
+.titlebar-return-to-opener {
+    color: inherit;
+}
+
+/* User stylesheet after the caption rules. */
+#navigator-toolbox { border-color: var(--user-accent); }
