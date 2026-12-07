@@ -50,7 +50,7 @@ def shift_offsets(directory, shift):
     return bytes(directory)
 
 
-def optimized_zip(css, preloaded_count):
+def optimized_zip(css, preloaded_count, boundary_shift=0):
     standard = standard_zip(css)
     end = bytearray(standard[-22:])
     directory_size, local_size = struct.unpack_from("<II", end, 12)
@@ -60,7 +60,7 @@ def optimized_zip(css, preloaded_count):
         cutoff = local_size
         if preloaded_count < len(entries):
             cutoff = entries[preloaded_count].header_offset
-    boundary = data_start + cutoff if preloaded_count else 0
+    boundary = data_start + cutoff + boundary_shift if preloaded_count else 0
     directory = shift_offsets(standard[local_size:-22], data_start)
     struct.pack_into("<I", end, 16, 4)
     return struct.pack("<I", boundary) + directory + end + standard[:local_size] + end
@@ -143,6 +143,18 @@ class PatchTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"skip {self.jar}", result.stdout)
                 self.assertEqual(self.jar.read_bytes(), patched)
+
+    def test_preload_boundary_inside_entry(self):
+        delta = len(CURRENT) - len(CLEAN)
+        for shift in (1, 64):
+            with self.subTest(shift=shift):
+                archive = optimized_zip(CLEAN, 1, boundary_shift=shift)
+                before = int.from_bytes(archive[:4], "little")
+                self.jar.write_bytes(archive)
+                self.assert_patched(self.cli(self.jar))
+                patched = self.jar.read_bytes()
+                self.assertEqual(int.from_bytes(patched[:4], "little"), before + delta)
+                self.inspect(patched)
 
     def test_compressed_stylesheet(self):
         self.jar.write_bytes(standard_zip(CLEAN, css_compressed=True))
@@ -235,8 +247,7 @@ class PatchTests(unittest.TestCase):
 
     def test_rejects_unexplained_optimized_layouts(self):
         data = optimized_zip(CLEAN, 2)
-        boundary = int.from_bytes(data[:4], "little")
-        for invalid in (boundary - 1, len(data) + 1):
+        for invalid in (len(data) + 1, 0xFFFFFFFF):
             with self.subTest(boundary=invalid):
                 self.assert_rejected(invalid.to_bytes(4, "little") + data[4:], "preload boundary")
         directory_size, = struct.unpack_from("<I", data, len(data) - 10)

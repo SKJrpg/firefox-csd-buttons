@@ -326,9 +326,12 @@ def open_archive(src):
         if cursor > eocd_at or src[cd_end:cursor] != src[eocd_at:]:
             raise Mismatch('optimized archive end records differ')
         # Mozilla's JarWriter writes the byte length from offset zero through
-        # the last preloaded entry. Older optimized archives can use zero.
-        preload, = struct.unpack_from('<I', src)
+        # the preloaded data. It need not fall on an entry boundary: the
+        # official Firefox and Zen archives cut through an entry.
         data_end = eocd_at
+        preload, = struct.unpack_from('<I', src)
+        if preload > data_end:
+            raise Mismatch(f'preload boundary {preload} is beyond local file data')
     elif src[:4] == b'PK\x03\x04' and src[cd_off:cd_off + 4] == b'PK\x01\x02':
         if cd_end != eocd_at:
             raise Mismatch('standard ZIP central directory does not end at the end record')
@@ -341,7 +344,6 @@ def open_archive(src):
     entries = parse_cd(cd)
     if len(entries) != count:
         raise Mismatch('central directory count does not match')
-    valid_boundary = preload in (None, 0)
     for entry in sorted(entries, key=lambda item: item['local']):
         if entry['flag'] & 0x8:
             raise Mismatch('zip data descriptors are not supported')
@@ -360,12 +362,8 @@ def open_archive(src):
                 entry['flag'], entry['method'], entry['crc'], entry['csize'],
                 entry['usize'], entry['name']):
             raise Mismatch(f"local header disagrees with central directory for {entry['name']!r}")
-        if cursor == preload:
-            valid_boundary = True
     if cursor != data_end:
         raise Mismatch('archive data does not end where expected')
-    if not valid_boundary:
-        raise Mismatch(f'preload boundary {preload} is not at the end of an archive entry')
     return cd, entries, cd_off, preload
 
 

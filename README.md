@@ -41,7 +41,7 @@ Thunderbird、Betterbird 和 Wine 的 Gecko 不在范围内。Flatpak 和 Snap �
 
 结构有效、且主题块完整匹配当前版本的归档会直接跳过，文件保持逐字节不变。
 
-Mozilla 优化归档的前四字节是从文件开头计算的预读长度。修改预读区内的 CSS 时，工具会调整边界并重新解析输出，确认预读区仍覆盖相同的完整条目。如果旧版脚本留下的边界落在某个条目内部，工具会报告无效边界并保留归档。浏览器升级换入干净归档后，hook 可以重新应用主题。[Mozilla JarWriter 格式实现](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/python/mozbuild/mozpack/mozjar.py)
+Mozilla 优化归档的前四字节是从文件开头计算的预读长度，可以落在某个条目内部；官方 Firefox 和 Zen 的归档就是这样。修改预读区内的 CSS 时，工具会按大小差调整边界，并重新解析输出，确认预读区仍覆盖相同的条目。浏览器升级换入干净归档后，hook 可以重新应用主题。[Mozilla JarWriter 格式实现](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/python/mozbuild/mozpack/mozjar.py)
 
 ## 卸载
 
