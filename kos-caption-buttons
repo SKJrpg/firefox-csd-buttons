@@ -83,6 +83,7 @@ THEME_TEMPLATE = '''\
   :root#main-window[customtitlebar] .titlebar-buttonbox {
     align-items: center !important;
     gap: 0 !important;
+    padding-inline: 8px !important;
   }
   :root#main-window[customtitlebar] .titlebar-button:is(.titlebar-close, .titlebar-min, .titlebar-max, .titlebar-restore) {
     -moz-window-dragging: no-drag !important;
