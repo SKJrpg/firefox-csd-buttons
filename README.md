@@ -69,6 +69,12 @@ Firefox 161.0.1-1.1 和 Zen Browser 1.25.1b-1 使用 Mozilla 优化布局，Floo
 
 CachyOS 的 LibreWolf 161.0.1、firefox-pure 160.0 和 firefox-esr-bin 153.8 尚未安装到系统；其软件包内的 `browser/omni.ja` 副本同样通过首次应用、重复执行、CRC 和结构校验。LibreWolf 位于 `/usr/lib/librewolf`，firefox-pure 与官方 firefox 共用 `/usr/lib/firefox`，firefox-esr-bin 位于 `/opt/firefox-esr`，安装后都由现有路径发现和 hook 覆盖。
 
+本机 Tor Browser 153.7.0 使用标准 ZIP，`browser.css` 以 DEFLATE 压缩存放。工具会解压、重写并重新压缩该条目，首次应用和重复执行均通过。Tor Browser 自更新会替换 `omni.ja`，不经过 pacman，需要手动重跑：
+
+```sh
+python3 kos-caption-buttons ~/Applications/tor-browser/Browser/browser/omni.ja
+```
+
 ### 桌面视觉验证
 
 此前使用打过补丁的 Firefox 161 副本在隔离的 Xvfb 会话中观察到以下行为。

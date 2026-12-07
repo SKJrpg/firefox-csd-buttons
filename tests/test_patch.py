@@ -26,12 +26,12 @@ PAYLOADS = {
 }
 
 
-def standard_zip(css):
+def standard_zip(css, css_compressed=False):
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
         for name, payload in PAYLOADS.items():
             entry = zipfile.ZipInfo(name)
-            if name != CSS_NAME:
+            if name != CSS_NAME or css_compressed:
                 entry.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(entry, css if name == CSS_NAME else payload)
     return stream.getvalue()
@@ -143,6 +143,21 @@ class PatchTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"skip {self.jar}", result.stdout)
                 self.assertEqual(self.jar.read_bytes(), patched)
+
+    def test_compressed_stylesheet(self):
+        self.jar.write_bytes(standard_zip(CLEAN, css_compressed=True))
+        with zipfile.ZipFile(self.jar) as archive:
+            self.assertEqual(archive.getinfo(CSS_NAME).compress_type, zipfile.ZIP_DEFLATED)
+        self.assert_patched(self.cli(self.jar))
+        patched = self.jar.read_bytes()
+        with zipfile.ZipFile(self.jar) as archive:
+            self.assertEqual(archive.getinfo(CSS_NAME).compress_type, zipfile.ZIP_DEFLATED)
+            self.assertEqual(archive.read(CSS_NAME), CURRENT)
+        self.inspect(patched)
+        result = self.cli(self.jar)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"skip {self.jar}", result.stdout)
+        self.assertEqual(self.jar.read_bytes(), patched)
 
     def test_migrates_frozen_historical_themes(self):
         for name, css in (("kos-omni-trial", LEGACY), ("NextKDE 31665fc", OLD_NEXTKDE)):

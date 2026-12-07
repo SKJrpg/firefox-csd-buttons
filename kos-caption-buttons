@@ -374,19 +374,23 @@ def css_bytes(src, entry):
     return src[start:start + entry['csize']]
 
 
-def rebuild(src, cd, entries, target, new, cd_off, preload):
-    delta = len(new) - target['csize']
+def deflate(data):
+    compressor = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return compressor.compress(data) + compressor.flush()
+
+
+def rebuild(src, cd, entries, target, payload, crc, usize, cd_off, preload):
+    delta = len(payload) - target['csize']
     data_end = cd_off if preload is None else len(src) - 22
     if data_end + delta >= 0xFFFFFFFF:
         raise Mismatch('rebuilt archive requires zip64')
-    crc = zlib.crc32(new)
-    struct.pack_into('<III', cd, target['pos'] + 16, crc, len(new), len(new))
+    struct.pack_into('<III', cd, target['pos'] + 16, crc, len(payload), usize)
     for entry in entries:
         if entry['local'] > target['local']:
             struct.pack_into('<I', cd, entry['pos'] + 42, entry['local'] + delta)
     data_at = target['data']
     header = bytearray(src[target['local']:data_at])
-    struct.pack_into('<III', header, 14, crc, len(new), len(new))
+    struct.pack_into('<III', header, 14, crc, len(payload), usize)
     view = memoryview(src)
     eocd = bytearray(src[-22:])
     if preload is not None:
@@ -395,12 +399,12 @@ def rebuild(src, cd, entries, target, new, cd_off, preload):
         boundary = preload + delta if target['local'] < preload else preload
         return b''.join((
             struct.pack('<I', boundary), cd, view[cd_end:cd_end + 22],
-            view[cd_end + 22:target['local']], header, new,
+            view[cd_end + 22:target['local']], header, payload,
             view[data_at + target['csize']:data_end], eocd,
         ))
     struct.pack_into('<I', eocd, 16, cd_off + delta)
     return b''.join((
-        view[:target['local']], header, new,
+        view[:target['local']], header, payload,
         view[data_at + target['csize']:data_end], cd, eocd,
     ))
 
@@ -420,11 +424,18 @@ def verify(out, expected, expected_cd, old_entries, old_preload):
     if target is None:
         raise Mismatch('rebuilt archive has no browser chrome stylesheet')
     data = css_bytes(out, target)
-    if data != expected:
+    if target['method'] == 8:
+        try:
+            raw = zlib.decompress(data, -15)
+        except zlib.error:
+            raise Mismatch('rebuilt browser chrome stylesheet has an invalid deflate stream')
+    else:
+        raw = data
+    if raw != expected:
         raise Mismatch('rebuilt browser chrome stylesheet differs from the theme')
-    if target['crc'] != zlib.crc32(data):
+    if target['crc'] != zlib.crc32(raw):
         raise Mismatch('rebuilt browser chrome stylesheet CRC is wrong')
-    if target['method'] != 0 or target['csize'] != len(data) or target['usize'] != len(data):
+    if target['method'] not in (0, 8) or target['csize'] != len(data) or target['usize'] != len(raw):
         raise Mismatch('rebuilt browser chrome stylesheet method or size is wrong')
 
 
@@ -488,19 +499,29 @@ def patch(path):
     if len(targets) != 1:
         raise Mismatch('archive contains multiple browser chrome stylesheets')
     target = targets[0]
-    if target['method'] != 0:
-        raise Mismatch(f'{CSS_NAME.decode()} is compressed')
+    if target['method'] not in (0, 8):
+        raise Mismatch(f'{CSS_NAME.decode()} uses unsupported compression')
+    if target['flag'] & 1:
+        raise Mismatch('encrypted browser chrome stylesheet')
     data = css_bytes(src, target)
-    if target['flag'] & 1 or target['usize'] != len(data):
-        raise Mismatch('invalid stored browser chrome stylesheet')
-    if target['crc'] != zlib.crc32(data):
+    if target['method'] == 8:
+        try:
+            raw = zlib.decompress(data, -15)
+        except zlib.error:
+            raise Mismatch('invalid deflate stream in browser chrome stylesheet')
+    else:
+        raw = data
+    if target['usize'] != len(raw):
+        raise Mismatch('browser chrome stylesheet size is wrong')
+    if target['crc'] != zlib.crc32(raw):
         raise Mismatch('browser chrome stylesheet CRC is wrong')
-    rewritten = rewrite(data.decode('utf-8'))
+    rewritten = rewrite(raw.decode('utf-8'))
     if rewritten is None:
         print(f'skip {path}')
         return False
     new = rewritten.encode('utf-8')
-    out = rebuild(src, cd, entries, target, new, cd_off, preload)
+    payload = deflate(new) if target['method'] == 8 else new
+    out = rebuild(src, cd, entries, target, payload, zlib.crc32(new), len(new), cd_off, preload)
     verify(out, new, cd, entries, preload)
     temporary = path.with_name(path.name + '.kos-new')
     temporary.write_bytes(out)
