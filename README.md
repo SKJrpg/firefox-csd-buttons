@@ -33,7 +33,7 @@ pacman 安装或升级带有 `browser/omni.ja` 的包时，hook 会按包里的�
 - `/usr/lib/<应用>/Browser/browser/omni.ja`
 - `/opt/<应用>/Browser/browser/omni.ja`
 
-Thunderbird、Betterbird 和 Wine 的 Gecko 不在范围内。Flatpak 和 Snap 也不在范围内，它们的更新不经过 pacman。
+Thunderbird、Betterbird 和 Wine 的 Gecko 不在范围内。Flatpak 和 Snap 也不在范围内，它们的更新不经过 pacman。Tor Browser Launcher 只是一个下载器，浏览器本身解压到用户目录，不经过 pacman，因此不会被 hook 覆盖。
 
 ## 旧补丁迁移
 
@@ -67,6 +67,8 @@ python3 -B -m unittest discover -s tests -v
 
 Firefox 161.0.1-1.1 和 Zen Browser 1.25.1b-1 使用 Mozilla 优化布局，Floorp 12.21.4-1 使用普通 ZIP。三种软件包的临时归档副本均通过首次应用、重复执行、有效布局下的旧主题迁移和 stdin 模拟升级，其他条目的原始 payload 保持一致。Firefox 和 Zen 的预读条目集合保持一致，旧脚本留下无效预读边界的副本也验证了拒绝写入。
 
+CachyOS 的 LibreWolf 161.0.1、firefox-pure 160.0 和 firefox-esr-bin 153.8 尚未安装到系统；其软件包内的 `browser/omni.ja` 副本同样通过首次应用、重复执行、CRC 和结构校验。LibreWolf 位于 `/usr/lib/librewolf`，firefox-pure 与官方 firefox 共用 `/usr/lib/firefox`，firefox-esr-bin 位于 `/opt/firefox-esr`，安装后都由现有路径发现和 hook 覆盖。
+
 ### 桌面视觉验证
 
 此前使用打过补丁的 Firefox 161 副本在隔离的 Xvfb 会话中观察到以下行为。
@@ -75,7 +77,7 @@ Firefox 161.0.1-1.1 和 Zen Browser 1.25.1b-1 使用 Mozilla 优化布局，Floo
 - 鼠标进入按钮组后，三个圆点都出现对应符号；移开后符号消失。
 - 点击圆点外围 10px 处仍能触发关闭，28px 按钮命中区域有效。
 
-仍待 KDE 桌面确认的行为包括窗口失焦变灰、最大化与还原图形切换，以及从标题栏空白处拖动窗口。LibreWolf、Waterfox、FireDragon、Mullvad Browser、Tor Browser 和 IceCat 等分支仍待真实安装验证。
+仍待 KDE 桌面确认的行为包括窗口失焦变灰、最大化与还原图形切换，以及从标题栏空白处拖动窗口。LibreWolf、firefox-pure 和 firefox-esr-bin 的包内归档已验证，但未在真实安装上运行；Waterfox、FireDragon、Mullvad Browser、Tor Browser 和 IceCat 等分支仍待真实安装验证。
 
 ## 上游与许可
 
