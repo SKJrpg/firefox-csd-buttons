@@ -235,13 +235,16 @@ def check_theme(css):
         raise Mismatch('theme block markers are incomplete')
     start = css.index(THEME_BEGIN)
     end = css.index(THEME_END, start) + len(THEME_END)
-    if css[start:end] != render_theme():
-        raise Mismatch('theme block differs from this version; not overwriting')
     if LEGACY_MARKER in css:
         raise Mismatch('legacy patch is still present next to the theme')
     if 'window-close-symbolic' in css:
         raise Mismatch('symbolic caption icon remains next to the theme')
-    return None
+    current = render_theme()
+    if css[start:end] == current:
+        return None
+    # The block is ours. Replace an older revision in place, keeping whatever
+    # surrounds it so a themed jar can follow script updates.
+    return css[:start] + current + css[end:]
 
 
 def rewrite(css):
