@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Patch Firefox caption buttons on Arch Linux.
 
 One file. It covers Firefox and forks that install browser/omni.ja under
@@ -8,9 +9,13 @@ usual AUR packages). Flatpak and Snap are not handled.
     sudo python3 kos-caption-buttons install
 
 install copies this script to /usr/local/bin and adds a pacman hook so a
-later upgrade reapplies the patch. uninstall removes both. Already-patched
-jars are left unchanged. A jar without the Firefox caption stylesheet is
-skipped. If that stylesheet no longer matches, the jar is not modified.
+later upgrade reapplies the patch. uninstall removes both. Jars already on
+this theme are left untouched. A jar without the Firefox caption stylesheet
+is skipped. If that stylesheet no longer matches, the jar is not modified.
+
+The button theme is derived from NextKde/NextKde at commit
+324aabe0ce72e944955503a37b7c0b3297b84a97: shared/firefox/window-buttons.css
+and tools/integration/firefox_buttons.py, licensed GPL-3.0-or-later.
 """
 
 import os
@@ -23,7 +28,6 @@ from pathlib import Path
 from urllib.parse import quote
 
 CSS_NAME = b'chrome/browser/skin/classic/browser/browser.css'
-MARKER = 'kos-omni-trial'
 ROOTS = (Path('/usr/lib'), Path('/opt'))
 SKIP_APPS = {'thunderbird', 'betterbird'}
 BIN = Path('/usr/local/bin/kos-caption-buttons')
@@ -68,14 +72,87 @@ CACHE_DIRS = {
     'icecat': ('icecat', 'mozilla/icecat'),
 }
 
-SHAPES = {
+# NextKDE shared/firefox/window-buttons.css, verbatim. Glyphs and the hover
+# block are filled in by render_theme() so the visual values live in one place.
+# Copyright (C) NextKde contributors, GPL-3.0-or-later.
+THEME_BEGIN = '/* NextKde Firefox buttons: begin */'
+THEME_END = '/* NextKde Firefox buttons: end */'
+THEME_TEMPLATE = '''\
+/* Style Firefox's existing browser-chrome buttons. No replacement widgets. */
+@-moz-document url("chrome://browser/content/browser.xhtml") {
+  :root#main-window[customtitlebar] .titlebar-buttonbox {
+    align-items: center !important;
+    gap: 0 !important;
+  }
+  :root#main-window[customtitlebar] .titlebar-button:is(.titlebar-close, .titlebar-min, .titlebar-max, .titlebar-restore) {
+    -moz-window-dragging: no-drag !important;
+    appearance: none !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 7px !important;
+    min-width: 28px !important;
+    width: 28px !important;
+    height: 28px !important;
+    color: black !important;
+  }
+  :root#main-window[customtitlebar] .titlebar-button > .toolbarbutton-icon {
+    appearance: none !important;
+    list-style-image: none !important;
+    box-sizing: border-box !important;
+    width: 14px !important;
+    height: 14px !important;
+    padding: 0 !important;
+    border-radius: 50% !important;
+    border: .75px solid var(--kos-button-border) !important;
+    background-color: var(--kos-button-color) !important;
+    background-image: var(--kos-visible-glyph, var(--kos-button-glyph)) !important;
+    background-size: 100% 100% !important;
+    background-position: center !important;
+    background-repeat: no-repeat !important;
+    opacity: 1 !important;
+  }
+  .titlebar-close { --kos-button-color: #ff5f57; --kos-button-border: #e0443e; --kos-button-glyph: @CLOSE@; }
+  .titlebar-min { --kos-button-color: #febc2e; --kos-button-border: #dea123; --kos-button-glyph: @MINIMIZE@; }
+  .titlebar-max, .titlebar-restore { --kos-button-color: #28c840; --kos-button-border: #1aab29; --kos-button-glyph: @MAXIMIZE@; }
+  :root[sizemode="maximized"] .titlebar-max, .titlebar-restore { --kos-button-glyph: @RESTORE@; }
+  :root:-moz-window-inactive .titlebar-button {
+    --kos-button-color: #9a9a9e;
+    --kos-button-border: #828286;
+  }
+  :root#main-window[customtitlebar] .titlebar-button:hover > .toolbarbutton-icon { filter: brightness(1.06); }
+  :root#main-window[customtitlebar] .titlebar-button:active > .toolbarbutton-icon { filter: brightness(.9); }
+  @HOVER@
+}
+'''
+
+# Shapes and proportions from NextKDE tools/integration/firefox_buttons.py.
+THEME_SHAPES = {
+    'CLOSE': '<path d="M3.92 3.92L10.08 10.08M10.08 3.92L3.92 10.08" stroke="black" stroke-opacity=".627" stroke-width="2.24" stroke-linecap="round"/>',
+    'MINIMIZE': '<path d="M3.92 7H10.08" stroke="black" stroke-opacity=".627" stroke-width="2.24" stroke-linecap="round"/>',
+    'MAXIMIZE': '<path d="M3.22 3.22H8.66L3.22 8.66ZM10.78 10.78H5.34L10.78 5.34Z" fill="black" fill-opacity=".753"/>',
+    'RESTORE': '<path d="M6.77 6.77H1.33L6.77 1.33ZM7.23 7.23H12.67L7.23 12.67Z" fill="black" fill-opacity=".753"/>',
+}
+# Same interaction as the previous patch: coloured dots by default, glyphs
+# when the pointer or keyboard focus enters the button group. Declared on
+# .titlebar-button so var(--kos-button-glyph) resolves on the button itself.
+THEME_HOVER = (
+    '.titlebar-buttonbox { --kos-visible-glyph: none; }\n'
+    '  .titlebar-buttonbox:is(:hover, :focus-within) .titlebar-button { --kos-visible-glyph: var(--kos-button-glyph); }'
+)
+
+# Exact strings written by the kos-omni-trial patch, used to migrate jars
+# produced by earlier releases of this script.
+LEGACY_MARKER = 'kos-omni-trial'
+LEGACY_SHAPES = {
     'min': '<path d="M3.2 7h7.6" fill="none" stroke="black" stroke-opacity=".72" stroke-width="2.6" stroke-linecap="round"/>',
     'max': '<path d="M2.7 2.7h6.2L2.7 8.9zM11.3 11.3H5.1L11.3 5.1z" fill="black" fill-opacity=".72"/>',
     'restore': '<path d="M6.9 6.9H.7L6.9 .7zM7.1 7.1h6.2L7.1 13.3z" fill="black" fill-opacity=".72"/>',
     'close': '<path d="M3.6 3.6l6.8 6.8M10.4 3.6L3.6 10.4" fill="none" stroke="black" stroke-opacity=".72" stroke-width="2.6" stroke-linecap="round"/>',
 }
-COLORS = {'min': '#febc2e', 'max': '#28c840', 'restore': '#28c840', 'close': '#ff5f57'}
-HOVER = '''
+LEGACY_COLORS = {'min': '#febc2e', 'max': '#28c840', 'restore': '#28c840', 'close': '#ff5f57'}
+LEGACY_HOVER = '''
 .titlebar-buttonbox {
   --titlebar-button-size: 14px; /* kos-omni-trial */
   --titlebar-button-spacing: 6px;
@@ -102,24 +179,88 @@ LINES = {
     'close': 'background-image: -moz-symbolic-icon(window-close-symbolic);',
 }
 ANCHOR = '.titlebar-return-to-opener {'
+GLYPH_LINE = 'background-image: var(--kos-visible-glyph, var(--kos-button-glyph));'
 
 
 class Mismatch(Exception):
     pass
 
 
-def uri(body):
+def svg_uri(body):
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14">' + body + '</svg>'
+    return 'url("data:image/svg+xml,' + quote(svg, safe='') + '")'
+
+
+def legacy_uri(body):
     svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'>" + body + "</svg>"
     return 'url("data:image/svg+xml,' + quote(svg, safe='') + '")'
 
 
-def icon_rule(kind):
+def legacy_icon_rule(kind):
     return (
-        f'    --caption-glyph: {uri(SHAPES[kind])}; /* {MARKER} */\n'
-        f'    background-color: {COLORS[kind]};\n'
+        f'    --caption-glyph: {legacy_uri(LEGACY_SHAPES[kind])}; /* {LEGACY_MARKER} */\n'
+        f'    background-color: {LEGACY_COLORS[kind]};\n'
         f'    background-image: none;\n'
         f'    background-size: 10px 10px;'
     )
+
+
+def render_theme():
+    text = THEME_TEMPLATE
+    for key, shape in THEME_SHAPES.items():
+        text = text.replace('@' + key + '@', svg_uri(shape))
+    text = text.replace('@HOVER@', THEME_HOVER)
+    if '@HOVER@' in text or any('@' + key + '@' in text for key in THEME_SHAPES):
+        raise Mismatch('theme placeholder was not replaced')
+    return THEME_BEGIN + '\n' + text + THEME_END
+
+
+def migrate_legacy(css):
+    if css.count(LEGACY_HOVER) != 1:
+        raise Mismatch('legacy patch is modified or incomplete (hover block)')
+    out = css.replace(LEGACY_HOVER, '', 1)
+    for kind, line in LINES.items():
+        rule = legacy_icon_rule(kind)
+        if out.count(rule) != 1:
+            raise Mismatch(f'legacy patch is modified or incomplete ({kind} button)')
+        out = out.replace(rule, line, 1)
+    if LEGACY_MARKER in out or '--caption-glyph' in out:
+        raise Mismatch('legacy patch left markers behind')
+    return out
+
+
+def check_theme(css):
+    if css.count(THEME_BEGIN) != 1 or css.count(THEME_END) != 1:
+        raise Mismatch('theme block markers are incomplete')
+    start = css.index(THEME_BEGIN)
+    end = css.index(THEME_END, start) + len(THEME_END)
+    if css[start:end] != render_theme():
+        raise Mismatch('theme block differs from this version; not overwriting')
+    if LEGACY_MARKER in css:
+        raise Mismatch('legacy patch is still present next to the theme')
+    if 'window-close-symbolic' in css:
+        raise Mismatch('symbolic caption icon remains next to the theme')
+    return None
+
+
+def rewrite(css):
+    if THEME_BEGIN in css or THEME_END in css:
+        return check_theme(css)
+    if LEGACY_MARKER in css:
+        css = migrate_legacy(css)
+    for kind, line in LINES.items():
+        if css.count(line) != 1:
+            raise Mismatch(f'{kind} button rule appears {css.count(line)} times')
+    if css.count(ANCHOR) != 1:
+        raise Mismatch('restore-anchor rule is missing')
+    if LEGACY_MARKER in css or '--caption-glyph' in css:
+        raise Mismatch('unrecognized caption patch remains')
+    out = css
+    for line in LINES.values():
+        out = out.replace(line, GLYPH_LINE, 1)
+    if 'window-close-symbolic' in out:
+        raise Mismatch('a symbolic caption icon survived the rewrite')
+    return out.replace(ANCHOR, render_theme() + '\n' + ANCHOR, 1)
 
 
 def parse_cd(buf):
@@ -180,21 +321,10 @@ def open_archive(src):
     return kind, cd, entries, cd_off, cd_size, count
 
 
-def restyle(css):
-    if MARKER in css and 'window-close-symbolic' not in css:
-        return None
-    for key, line in LINES.items():
-        if css.count(line) != 1:
-            raise Mismatch(f'{key} button rule appears {css.count(line)} times')
-    if css.count(ANCHOR) != 1:
-        raise Mismatch('restore-anchor rule is missing')
-    out = css
-    for key, line in LINES.items():
-        out = out.replace(line, icon_rule(key))
-    out = out.replace(ANCHOR, HOVER + ANCHOR, 1)
-    if any(line in out for line in LINES.values()):
-        raise Mismatch('a symbolic caption icon survived the rewrite')
-    return out
+def css_bytes(src, entry):
+    nlen, elen = struct.unpack_from('<HH', src, entry['local'] + 26)
+    start = entry['local'] + 30 + nlen + elen
+    return src[start:start + entry['csize']]
 
 
 def rebuild(src, kind, cd, entries, target, new, crc, cd_off, cd_size, count):
@@ -233,9 +363,25 @@ def rebuild(src, kind, cd, entries, target, new, crc, cd_off, cd_size, count):
     if (check[0], check[4], check[5], check[6], check[7]) != (
             0x06054b50, count, cd_size, expect_off, 0):
         raise Mismatch('rebuilt archive header is inconsistent')
-    if out.count(b'stroke-width%3D%222.6%22') != 2 or b'--titlebar-button-size: 14px' not in out:
-        raise Mismatch('rebuilt caption glyphs are incomplete')
     return out
+
+
+def verify(out, expected):
+    _, _, entries, _, _, _ = open_archive(out)
+    target = next((entry for entry in entries if entry['name'] == CSS_NAME), None)
+    if target is None:
+        raise Mismatch('rebuilt archive has no browser chrome stylesheet')
+    data = css_bytes(out, target)
+    if data.decode('utf-8') != expected:
+        raise Mismatch('rebuilt browser chrome stylesheet differs from the theme')
+    if target['crc'] != (zlib.crc32(data) & 0xffffffff):
+        raise Mismatch('rebuilt browser chrome stylesheet CRC is wrong')
+    if target['csize'] != len(data) or target['usize'] != len(data):
+        raise Mismatch('rebuilt browser chrome stylesheet size is wrong')
+    if LEGACY_MARKER.encode() in out:
+        raise Mismatch('legacy markers survived the rebuild')
+    if out.count(THEME_BEGIN.encode()) != 1 or out.count(THEME_END.encode()) != 1:
+        raise Mismatch('theme markers are missing from the rebuilt archive')
 
 
 def app_dir(path):
@@ -300,15 +446,16 @@ def patch(path):
     nlen, elen = struct.unpack_from('<HH', src, target['local'] + 26)
     start = target['local'] + 30 + nlen + elen
     css = src[start:start + target['csize']].decode('utf-8')
-    rewritten = restyle(css)
+    rewritten = rewrite(css)
     if rewritten is None:
         print(f'skip {path}')
         return False
+    new = rewritten.encode('utf-8')
     out = rebuild(
-        src, kind, cd, entries, target, rewritten.encode('utf-8'),
-        zlib.crc32(rewritten.encode('utf-8')) & 0xffffffff,
-        cd_off, cd_size, count,
+        src, kind, cd, entries, target, new,
+        zlib.crc32(new) & 0xffffffff, cd_off, cd_size, count,
     )
+    verify(out, rewritten)
     temporary = path.with_name(path.name + '.kos-new')
     temporary.write_bytes(out)
     os.chmod(temporary, path.stat().st_mode & 0o777)
