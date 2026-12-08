@@ -262,7 +262,7 @@ class PatchTests(unittest.TestCase):
 
     def test_rejects_corrupt_stylesheet_payload(self):
         data = standard_zip(CLEAN).replace(b"rebeccapurple", b"REBECCAPURPLE", 1)
-        self.assert_rejected(data, "browser chrome stylesheet CRC is wrong")
+        self.assert_rejected(data, "browser.css CRC is wrong")
 
     def test_hook_reapplies_after_archive_replacement(self):
         clean = optimized_zip(CLEAN, 2)
@@ -276,6 +276,60 @@ class PatchTests(unittest.TestCase):
         self.assert_patched(self.cli(stdin_path=self.jar))
         self.inspect(self.jar.read_bytes())
         self.assertEqual(self.jar.read_bytes(), first_patch)
+
+    def test_thunderbird_messenger_stylesheet(self):
+        css = """\
+.titlebar-min > .toolbarbutton-icon {
+    background-image: -moz-symbolic-icon(window-minimize-symbolic);
+}
+.titlebar-max > .toolbarbutton-icon {
+    background-image: -moz-symbolic-icon(window-maximize-symbolic);
+}
+.titlebar-restore > .toolbarbutton-icon {
+    background-image: -moz-symbolic-icon(window-restore-symbolic);
+}
+.titlebar-close > .toolbarbutton-icon {
+    background-image: -moz-symbolic-icon(window-close-symbolic);
+}
+.inline-toolbar,
+.contentTabToolbar {
+  appearance: none;
+}
+"""
+        name = "chrome/classic/skin/classic/messenger/messenger.css"
+        jar = self.root / "thunderbird" / "omni.ja"
+        jar.parent.mkdir()
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr("keep.txt", b"untouched\n")
+            archive.writestr(name, css)
+        jar.write_bytes(stream.getvalue())
+        self.assert_patched(self.cli(jar), jar)
+        patched = jar.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(patched)) as archive:
+            self.assertEqual(archive.read("keep.txt"), b"untouched\n")
+            themed = archive.read(name).decode()
+        self.assertIn('url("chrome://messenger/content/messenger.xhtml")', themed)
+        self.assertIn(":root#messengerWindow[customtitlebar]", themed)
+        self.assertNotIn("chrome://browser/content/browser.xhtml", themed)
+        self.assertEqual(themed.count("background-image: var(--kos-visible-glyph, var(--kos-button-glyph));"), 4)
+        self.assertNotIn("window-close-symbolic", themed)
+        self.assertIn(".inline-toolbar,", themed)
+        result = self.cli(jar)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"skip {jar}", result.stdout)
+        self.assertEqual(jar.read_bytes(), patched)
+
+        broken = css.replace(".inline-toolbar,", ".inline-toolbar-renamed,", 1)
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr(name, broken)
+        original = stream.getvalue()
+        jar.write_bytes(original)
+        result = self.cli(jar)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("caption anchor is missing", result.stderr)
+        self.assertEqual(jar.read_bytes(), original)
 
 
 if __name__ == "__main__":

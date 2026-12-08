@@ -1,6 +1,6 @@
 # firefox-csd-buttons
 
-把 Firefox 系浏览器自绘的标题栏按钮换成 NextKDE 风格的红绿灯。只改样式，按钮仍是浏览器自己的关闭、最小化、最大化。
+把 Firefox 系浏览器和 Thunderbird 系邮件客户端自绘的标题栏按钮换成 NextKDE 风格的红绿灯。只改样式，按钮仍是程序自己的关闭、最小化、最大化。
 
 ## 外观
 
@@ -22,7 +22,7 @@ install 会做三件事：
 2. 写入 `/etc/pacman.d/hooks/zz-kos-caption-buttons.hook`。
 3. 立即给已安装的浏览器打补丁。
 
-打补丁时只改 `browser/omni.ja` 里的 `chrome/browser/skin/classic/browser/browser.css`，不动其他条目。样式结构对不上时保留原归档并报告原因。
+打补丁时只改一个样式表，不动其他条目：Firefox 系是 `browser/omni.ja` 里的 `chrome/browser/skin/classic/browser/browser.css`，Thunderbird 和 Betterbird 是应用目录下 `omni.ja` 里的 `chrome/classic/skin/classic/messenger/messenger.css`。样式结构对不上时保留原归档并报告原因。
 
 ## 升级后重打
 
@@ -32,8 +32,10 @@ pacman 安装或升级带有 `browser/omni.ja` 的包时，hook 会按包里的�
 - `/opt/<应用>/browser/omni.ja`
 - `/usr/lib/<应用>/Browser/browser/omni.ja`
 - `/opt/<应用>/Browser/browser/omni.ja`
+- `/usr/lib/thunderbird/omni.ja`、`/opt/thunderbird/omni.ja`，以及对应的 `-bin` 目录
+- `/usr/lib/betterbird/omni.ja`、`/opt/betterbird/omni.ja`，以及对应的 `-bin` 目录
 
-Thunderbird、Betterbird 和 Wine 的 Gecko 不在范围内。Flatpak 和 Snap 也不在范围内，它们的更新不经过 pacman。Tor Browser Launcher 只是一个下载器，浏览器本身解压到用户目录，不经过 pacman，因此不会被 hook 覆盖。
+Wine 的 Gecko 不在范围内。Flatpak 和 Snap 也不在范围内，它们的更新不经过 pacman。Tor Browser Launcher 只是一个下载器，浏览器本身解压到用户目录，不经过 pacman，因此不会被 hook 覆盖。
 
 ## 旧补丁迁移
 
@@ -61,7 +63,7 @@ sudo python3 kos-caption-buttons uninstall
 python3 -B -m unittest discover -s tests -v
 ```
 
-测试通过 CLI 覆盖普通 ZIP 和 Mozilla 优化归档的首次应用、逐字节幂等、历史补丁迁移、手改主题与异常标记的保护、批量失败后继续处理，以及通过 stdin 模拟 pacman 升级。优化归档样本覆盖 CSS 位于预读区中间、末尾和区外的情形，并检查重建后的中央目录、条目内容和 CRC。冻结的 CSS 样本来自 `db0470d`（`kos-omni-trial`）、`31665fc`（旧 NextKDE）和 `c84a64a`（当前外观的预期输出）。
+测试通过 CLI 覆盖普通 ZIP 和 Mozilla 优化归档的首次应用、逐字节幂等、历史补丁迁移、手改主题与异常标记的保护、批量失败后继续处理、Thunderbird 的 `messenger.css`，以及通过 stdin 模拟 pacman 升级。优化归档样本覆盖 CSS 位于预读区中间、末尾和区外的情形，并检查重建后的中央目录、条目内容和 CRC。冻结的 CSS 样本来自 `db0470d`（`kos-omni-trial`）、`31665fc`（旧 NextKDE）和 `c84a64a`（当前外观的预期输出）。
 
 ### 真实浏览器归档验证记录
 
@@ -74,6 +76,8 @@ CachyOS 的 LibreWolf 161.0.1、firefox-pure 160.0 和 firefox-esr-bin 153.8 尚
 ```sh
 python3 kos-caption-buttons ~/Applications/tor-browser/Browser/browser/omni.ja
 ```
+
+本机 Thunderbird 161.0-1.1（`/usr/lib/thunderbird/omni.ja`）和 Betterbird 153.8.0esr-1（`/opt/betterbird/omni.ja`）都是普通 ZIP，标题按钮在 `messenger.css`。两份临时副本均通过首次应用和重复执行，其他条目的原始 payload 保持一致。已安装的归档尚未改写。
 
 ### 桌面视觉验证
 

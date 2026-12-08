@@ -4,7 +4,8 @@
 
 One file. It covers Firefox and forks that install browser/omni.ja under
 /usr/lib or /opt (LibreWolf, Floorp, Zen, Waterfox, FireDragon, and the
-usual AUR packages). Flatpak and Snap are not handled.
+usual AUR packages), plus Thunderbird and Betterbird omni.ja in those
+same roots. Flatpak and Snap are not handled.
 
     sudo python3 kos-caption-buttons install
 
@@ -44,6 +45,14 @@ Target = usr/lib/*/browser/omni.ja
 Target = opt/*/browser/omni.ja
 Target = usr/lib/*/Browser/browser/omni.ja
 Target = opt/*/Browser/browser/omni.ja
+Target = usr/lib/thunderbird/omni.ja
+Target = usr/lib/thunderbird-bin/omni.ja
+Target = opt/thunderbird/omni.ja
+Target = opt/thunderbird-bin/omni.ja
+Target = usr/lib/betterbird/omni.ja
+Target = usr/lib/betterbird-bin/omni.ja
+Target = opt/betterbird/omni.ja
+Target = opt/betterbird-bin/omni.ja
 
 [Action]
 Description = Reapplying caption buttons to Firefox-based browsers...
@@ -73,7 +82,12 @@ CACHE_DIRS = {
     'tor-browser': ('tor-browser',),
     'tor-browser-bin': ('tor-browser',),
     'icecat': ('icecat', 'mozilla/icecat'),
+    'thunderbird': ('thunderbird',),
+    'thunderbird-bin': ('thunderbird',),
+    'betterbird': ('betterbird',),
+    'betterbird-bin': ('betterbird',),
 }
+MAIL_APPS = {'thunderbird', 'thunderbird-bin', 'betterbird', 'betterbird-bin'}
 
 # NextKDE shared/firefox/window-buttons.css, verbatim. Glyphs and the hover
 # block are filled in by render_theme() so the visual values live in one place.
@@ -87,13 +101,13 @@ HISTORICAL_THEME_HASHES = {
 }
 THEME_TEMPLATE = '''\
 /* Style Firefox's existing browser-chrome buttons. No replacement widgets. */
-@-moz-document url("chrome://browser/content/browser.xhtml") {
-  :root#main-window[customtitlebar] .titlebar-buttonbox {
+@-moz-document url("@DOCUMENT@") {
+  :root@ROOT@[customtitlebar] .titlebar-buttonbox {
     align-items: center !important;
     gap: 0 !important;
     padding-inline: 8px !important;
   }
-  :root#main-window[customtitlebar] .titlebar-button:is(.titlebar-close, .titlebar-min, .titlebar-max, .titlebar-restore) {
+  :root@ROOT@[customtitlebar] .titlebar-button:is(.titlebar-close, .titlebar-min, .titlebar-max, .titlebar-restore) {
     -moz-window-dragging: no-drag !important;
     appearance: none !important;
     background: transparent !important;
@@ -106,7 +120,7 @@ THEME_TEMPLATE = '''\
     height: 28px !important;
     color: black !important;
   }
-  :root#main-window[customtitlebar] .titlebar-button > .toolbarbutton-icon {
+  :root@ROOT@[customtitlebar] .titlebar-button > .toolbarbutton-icon {
     appearance: none !important;
     list-style-image: none !important;
     box-sizing: border-box !important;
@@ -130,8 +144,8 @@ THEME_TEMPLATE = '''\
     --kos-button-color: #9a9a9e;
     --kos-button-border: #828286;
   }
-  :root#main-window[customtitlebar] .titlebar-button:hover > .toolbarbutton-icon { filter: brightness(1.06); }
-  :root#main-window[customtitlebar] .titlebar-button:active > .toolbarbutton-icon { filter: brightness(.9); }
+  :root@ROOT@[customtitlebar] .titlebar-button:hover > .toolbarbutton-icon { filter: brightness(1.06); }
+  :root@ROOT@[customtitlebar] .titlebar-button:active > .toolbarbutton-icon { filter: brightness(.9); }
   @HOVER@
 }
 '''
@@ -214,12 +228,14 @@ def legacy_icon_rule(kind):
     )
 
 
-def render_theme():
+def render_theme(document='chrome://browser/content/browser.xhtml', root='#main-window'):
     text = THEME_TEMPLATE
     for key, shape in THEME_SHAPES.items():
         text = text.replace('@' + key + '@', svg_uri(shape))
     text = text.replace('@HOVER@', THEME_HOVER)
-    if '@HOVER@' in text or any('@' + key + '@' in text for key in THEME_SHAPES):
+    text = text.replace('@DOCUMENT@', document).replace('@ROOT@', root)
+    if '@HOVER@' in text or '@DOCUMENT@' in text or '@ROOT@' in text or any(
+            '@' + key + '@' in text for key in THEME_SHAPES):
         raise Mismatch('theme placeholder was not replaced')
     return THEME_BEGIN + '\n' + text + THEME_END
 
@@ -238,7 +254,25 @@ def migrate_legacy(css):
     return out
 
 
-def check_theme(css):
+class Sheet:
+    def __init__(self, name, document, root, anchor):
+        self.name = name
+        self.document = document
+        self.root = root
+        self.anchor = anchor
+
+
+BROWSER = Sheet(CSS_NAME, 'chrome://browser/content/browser.xhtml', '#main-window', ANCHOR)
+MAIL = Sheet(
+    b'chrome/classic/skin/classic/messenger/messenger.css',
+    'chrome://messenger/content/messenger.xhtml',
+    '#messengerWindow',
+    '.inline-toolbar,',
+)
+SHEETS = (BROWSER, MAIL)
+
+
+def check_theme(css, sheet):
     for label, marker in (('begin', THEME_BEGIN), ('end', THEME_END)):
         count = css.count(marker)
         if count == 0:
@@ -251,7 +285,7 @@ def check_theme(css):
         raise Mismatch('theme end marker precedes begin marker')
     end += len(THEME_END)
     block = css[start:end]
-    current = render_theme()
+    current = render_theme(sheet.document, sheet.root)
     if block == current:
         return None
     if hashlib.sha256(block.encode('utf-8')).hexdigest() not in HISTORICAL_THEME_HASHES:
@@ -259,9 +293,9 @@ def check_theme(css):
     return css[:start] + current + css[end:]
 
 
-def rewrite(css):
+def rewrite(css, sheet):
     if THEME_BEGIN in css or THEME_END in css:
-        return check_theme(css)
+        return check_theme(css, sheet)
     if GLYPH_LINE in css or '--kos-button-glyph:' in css:
         raise Mismatch('missing both theme markers')
     if LEGACY_MARKER in css or '--caption-glyph' in css:
@@ -269,14 +303,15 @@ def rewrite(css):
     for kind, line in LINES.items():
         if css.count(line) != 1:
             raise Mismatch(f'{kind} button rule appears {css.count(line)} times')
-    if css.count(ANCHOR) != 1:
-        raise Mismatch('restore-anchor rule is missing')
+    if css.count(sheet.anchor) != 1:
+        raise Mismatch('caption anchor is missing')
     out = css
     for line in LINES.values():
         out = out.replace(line, GLYPH_LINE, 1)
     if 'window-close-symbolic' in out:
         raise Mismatch('a symbolic caption icon survived the rewrite')
-    return out.replace(ANCHOR, render_theme() + '\n' + ANCHOR, 1)
+    theme = render_theme(sheet.document, sheet.root)
+    return out.replace(sheet.anchor, theme + '\n' + sheet.anchor, 1)
 
 
 def parse_cd(buf):
@@ -407,7 +442,7 @@ def rebuild(src, cd, entries, target, payload, crc, usize, cd_off, preload):
     ))
 
 
-def verify(out, expected, expected_cd, old_entries, old_preload):
+def verify(out, expected, expected_cd, old_entries, old_preload, name):
     cd, entries, _, preload = open_archive(out)
     if cd != expected_cd or (preload is None) != (old_preload is None):
         raise Mismatch('rebuilt archive layout or central directory differs')
@@ -418,30 +453,41 @@ def verify(out, expected, expected_cd, old_entries, old_preload):
         after = [entry['pos'] for entry in entries if entry['local'] < preload]
         if before != after:
             raise Mismatch('rebuilt preload boundary covers different entries')
-    target = next((entry for entry in entries if entry['name'] == CSS_NAME), None)
+    target = next((entry for entry in entries if entry['name'] == name), None)
     if target is None:
-        raise Mismatch('rebuilt archive has no browser chrome stylesheet')
+        raise Mismatch('rebuilt archive has no caption stylesheet')
     data = css_bytes(out, target)
     if target['method'] == 8:
         try:
             raw = zlib.decompress(data, -15)
         except zlib.error:
-            raise Mismatch('rebuilt browser chrome stylesheet has an invalid deflate stream')
+            raise Mismatch('rebuilt caption stylesheet has an invalid deflate stream')
     else:
         raw = data
     if raw != expected:
-        raise Mismatch('rebuilt browser chrome stylesheet differs from the theme')
+        raise Mismatch('rebuilt caption stylesheet differs from the theme')
     if target['crc'] != zlib.crc32(raw):
-        raise Mismatch('rebuilt browser chrome stylesheet CRC is wrong')
+        raise Mismatch('rebuilt caption stylesheet CRC is wrong')
     if target['method'] not in (0, 8) or target['csize'] != len(data) or target['usize'] != len(raw):
-        raise Mismatch('rebuilt browser chrome stylesheet method or size is wrong')
+        raise Mismatch('rebuilt caption stylesheet method or size is wrong')
 
 
 def app_dir(path):
-    browser = path.parent
-    if browser.name.lower() == 'browser' and browser.parent.name == 'Browser':
-        return browser.parent.parent
-    return browser.parent
+    parent = path.parent
+    if parent.name.lower() != 'browser':
+        return parent
+    if parent.parent.name == 'Browser':
+        return parent.parent.parent
+    return parent.parent
+
+
+def wants_jar(path):
+    if path.name != 'omni.ja':
+        return False
+    parent = path.parent.name.lower()
+    if parent == 'browser':
+        return app_dir(path).name.lower() not in SKIP_APPS
+    return parent in MAIL_APPS
 
 
 def system_jar(path):
@@ -484,45 +530,60 @@ def clear_cache(path):
                 print(f'removed {cache}')
 
 
-def patch(path):
-    path = Path(path)
-    if not path.is_file():
-        raise Mismatch(f'{path} is not a file')
-    src = path.read_bytes()
-    cd, entries, cd_off, preload = open_archive(src)
-    targets = [entry for entry in entries if entry['name'] == CSS_NAME]
-    if not targets:
-        print(f'skip {path}: no browser chrome stylesheet')
-        return False
-    if len(targets) != 1:
-        raise Mismatch('archive contains multiple browser chrome stylesheets')
-    target = targets[0]
+def stylesheet_text(src, target):
+    label = target['name'].decode()
     if target['method'] not in (0, 8):
-        raise Mismatch(f'{CSS_NAME.decode()} uses unsupported compression')
+        raise Mismatch(f'{label} uses unsupported compression')
     if target['flag'] & 1:
-        raise Mismatch('encrypted browser chrome stylesheet')
+        raise Mismatch(f'encrypted caption stylesheet {label}')
     data = css_bytes(src, target)
     if target['method'] == 8:
         try:
             raw = zlib.decompress(data, -15)
         except zlib.error:
-            raise Mismatch('invalid deflate stream in browser chrome stylesheet')
+            raise Mismatch(f'invalid deflate stream in {label}')
     else:
         raw = data
     if target['usize'] != len(raw):
-        raise Mismatch('browser chrome stylesheet size is wrong')
+        raise Mismatch(f'{label} size is wrong')
     if target['crc'] != zlib.crc32(raw):
-        raise Mismatch('browser chrome stylesheet CRC is wrong')
-    rewritten = rewrite(raw.decode('utf-8'))
-    if rewritten is None:
+        raise Mismatch(f'{label} CRC is wrong')
+    return raw.decode('utf-8')
+
+
+def patch(path):
+    path = Path(path)
+    if not path.is_file():
+        raise Mismatch(f'{path} is not a file')
+    src = path.read_bytes()
+    _, entries, _, _ = open_archive(src)
+    present = []
+    for sheet in SHEETS:
+        matches = [entry for entry in entries if entry['name'] == sheet.name]
+        if len(matches) > 1:
+            raise Mismatch(f'archive contains multiple {sheet.name.decode()} stylesheets')
+        if matches:
+            present.append(sheet)
+    if not present:
+        print(f'skip {path}: no caption stylesheet')
+        return False
+    changed = False
+    for sheet in present:
+        cd, entries, cd_off, preload = open_archive(src)
+        target = next(entry for entry in entries if entry['name'] == sheet.name)
+        rewritten = rewrite(stylesheet_text(src, target), sheet)
+        if rewritten is None:
+            continue
+        new = rewritten.encode('utf-8')
+        payload = deflate(new) if target['method'] == 8 else new
+        src = rebuild(src, cd, entries, target, payload, zlib.crc32(new), len(new), cd_off, preload)
+        verify(src, new, cd, entries, preload, sheet.name)
+        changed = True
+    if not changed:
         print(f'skip {path}')
         return False
-    new = rewritten.encode('utf-8')
-    payload = deflate(new) if target['method'] == 8 else new
-    out = rebuild(src, cd, entries, target, payload, zlib.crc32(new), len(new), cd_off, preload)
-    verify(out, new, cd, entries, preload)
     temporary = path.with_name(path.name + '.kos-new')
-    temporary.write_bytes(out)
+    temporary.write_bytes(src)
     os.chmod(temporary, path.stat().st_mode & 0o777)
     os.replace(temporary, path)
     print(f'patched {path}')
@@ -536,8 +597,12 @@ def discover():
             continue
         for pattern in ('*/browser/omni.ja', '*/Browser/browser/omni.ja'):
             for jar in root.glob(pattern):
-                if jar.is_file() and app_dir(jar).name.lower() not in SKIP_APPS:
+                if jar.is_file() and wants_jar(jar):
                     found.append(jar)
+        for name in MAIL_APPS:
+            jar = root / name / 'omni.ja'
+            if jar.is_file():
+                found.append(jar)
     return sorted(set(found))
 
 
@@ -551,7 +616,7 @@ def jars_owned_by(package):
         return []
     return [
         Path(line) for line in result.stdout.splitlines()
-        if line.endswith('/browser/omni.ja') and app_dir(Path(line)).name.lower() not in SKIP_APPS
+        if wants_jar(Path(line))
     ]
 
 
