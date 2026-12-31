@@ -1,8 +1,12 @@
 # firefox-csd-buttons
 
-在 Arch Linux 及使用 pacman 的衍生发行版上，把 Firefox 系浏览器自绘的标题栏按钮改为 NextKDE 风格的红、黄、绿圆点。Thunderbird 和 Betterbird 可通过同一个可选插件启用。
+在 Arch Linux 及使用 pacman 的衍生发行版上，把 Firefox 系浏览器自绘的标题栏按钮改为 NextKDE 风格的彩色圆点。Thunderbird 和 Betterbird 可通过同一个可选插件启用。
 
-按钮沿用应用原有的关闭、最小化、最大化和还原操作，顺序和可见性由 `gtk-decoration-layout` 决定。圆点直径 14 px，点击区域为 28 × 28 px。鼠标悬停或键盘焦点进入按钮组时显示符号，窗口失焦时圆点变灰。
+[![Firefox 新标签页右上角的黄、绿、红三个窗口按钮](docs/images/firefox-csd-buttons.png)](docs/images/firefox-csd-buttons.png)
+
+图中右上角的三个按钮从左到右依次为最小化（黄）、最大化或还原（绿）、关闭（红）。按钮沿用应用原有的操作，顺序和可见性由 `gtk-decoration-layout` 决定。
+
+圆点直径 14 px，点击区域为 28 × 28 px。鼠标悬停或键盘焦点进入按钮组时显示符号，窗口失焦时圆点变灰。
 
 [兼容性与验证记录](docs/compatibility.md) · [插件开发](docs/plugins.md) · [参与贡献](CONTRIBUTING.md)
 
