@@ -2,10 +2,33 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Patch Firefox caption buttons on Arch Linux.
 
-One file. It covers Firefox and forks that install browser/omni.ja under
-/usr/lib or /opt (LibreWolf, Floorp, Zen, Waterfox, FireDragon, and the
-usual AUR packages), plus Thunderbird and Betterbird omni.ja in those
-same roots. Flatpak and Snap are not handled.
+NextKde styles only official Firefox, and only by writing userChrome.css.
+Everything it leaves alone is a plugin: other Gecko browsers, omni.ja
+rewrites, Tor Browser's unpacked bundle, Thunderbird, and Betterbird.
+Drop a .py file in one of these directories; a later file with the same ID
+is ignored.
+
+    plugins/                                         next to this script
+    /usr/local/lib/kos-caption-buttons/plugins/      installed copy
+    $XDG_DATA_HOME/kos/caption-buttons/plugins/      user plugins
+
+A plugin sets ID, optional SHEETS, CACHE_DIRS, PORTABLE_HOMES, wants(path),
+discover(roots, homes), and tor_bundles(home). Flatpak and Snap are not
+handled. SeaMonkey does not draw Firefox caption buttons, so no plugin
+claims it.
+
+Thunderbird and Betterbird ship as an optional plugin in plugins/optional/.
+They stay off until enabled, either with
+
+    sudo kos-caption-buttons enable thunderbird
+
+or during installation with
+
+    sudo python3 kos-caption-buttons install --thunderbird
+
+disable thunderbird removes the enabled copy; archives already patched keep
+the buttons until the next upgrade. install --without-thunderbird disables it
+as part of installation.
 
     sudo python3 kos-caption-buttons install
 
@@ -21,6 +44,7 @@ and tools/integration/firefox_buttons.py, licensed GPL-3.0-or-later.
 
 import fcntl
 import hashlib
+import importlib.util
 import os
 import select
 import shutil
@@ -35,6 +59,8 @@ CSS_NAME = b'chrome/browser/skin/classic/browser/browser.css'
 ROOTS = (Path('/usr/lib'), Path('/opt'))
 SKIP_APPS = {'thunderbird', 'betterbird'}
 BIN = Path('/usr/local/bin/kos-caption-buttons')
+LIB = Path('/usr/local/lib/kos-caption-buttons/plugins')
+OPTIONAL = Path('/usr/local/lib/kos-caption-buttons/optional')
 HOOK = Path('/etc/pacman.d/hooks/zz-kos-caption-buttons.hook')
 HOOK_TEXT = """\
 [Trigger]
@@ -64,30 +90,167 @@ NeedsTargets
 # Install directory name -> cache directory under $HOME/.cache.
 # Firefox keeps using the mozilla/firefox vendor path; several -bin packages
 # install elsewhere but still write the upstream cache directory.
+# Install directory -> startup-cache path under $XDG_CACHE_HOME / ~/.cache.
+# The first entries match application.ini (lowercased Vendor/Name) or the
+# directory this machine actually writes. Extra entries cover the other
+# spelling used by -bin packages and older builds.
 CACHE_DIRS = {
     'firefox': ('mozilla/firefox',),
     'firefox-bin': ('mozilla/firefox',),
     'firefox-developer-edition': ('mozilla/firefox',),
     'firefox-nightly': ('mozilla/firefox',),
     'firefox-esr': ('mozilla/firefox',),
-    'librewolf-bin': ('librewolf',),
-    'floorp-bin': ('floorp',),
-    'zen-browser': ('zen',),
-    'zen-browser-bin': ('zen',),
-    'waterfox-bin': ('waterfox',),
-    'waterfox-current-bin': ('waterfox',),
-    'firedragon-bin': ('firedragon',),
-    'mullvad-browser': ('mullvad-browser', 'mullvad'),
-    'mullvad-browser-bin': ('mullvad-browser', 'mullvad'),
-    'tor-browser': ('tor-browser',),
-    'tor-browser-bin': ('tor-browser',),
-    'icecat': ('icecat', 'mozilla/icecat'),
-    'thunderbird': ('thunderbird',),
-    'thunderbird-bin': ('thunderbird',),
-    'betterbird': ('betterbird',),
-    'betterbird-bin': ('betterbird',),
+    'librewolf': ('librewolf', 'mozilla/librewolf'),
+    'librewolf-bin': ('librewolf', 'mozilla/librewolf'),
+    'floorp': ('floorp', 'ablaze/floorp'),
+    'floorp-bin': ('floorp', 'ablaze/floorp'),
+    'zen': ('zen', 'mozilla/zen'),
+    'zen-browser': ('zen', 'mozilla/zen'),
+    'zen-browser-bin': ('zen', 'mozilla/zen'),
+    'waterfox': ('waterfox', 'browserworks/waterfox'),
+    'waterfox-bin': ('waterfox', 'browserworks/waterfox'),
+    'waterfox-current-bin': ('waterfox', 'browserworks/waterfox'),
+    'firedragon': ('firedragon', 'garuda/firedragon'),
+    'firedragon-bin': ('firedragon', 'garuda/firedragon'),
+    'mullvad-browser': ('mullvad/mullvadbrowser', 'mullvad-browser', 'mullvad'),
+    'mullvad-browser-bin': ('mullvad/mullvadbrowser', 'mullvad-browser', 'mullvad'),
+    'tor-browser': ('torproject/tor-browser', 'tor-browser', 'torbrowser'),
+    'tor-browser-bin': ('torproject/tor-browser', 'tor-browser', 'torbrowser'),
+    'icecat': ('icecat', 'gnu/icecat', 'mozilla/icecat'),
 }
-MAIL_APPS = {'thunderbird', 'thunderbird-bin', 'betterbird', 'betterbird-bin'}
+# Packaged Mullvad rewrites HOME, so its startup cache is not under ~/.cache.
+PORTABLE_HOMES = {
+    'mullvad-browser': '.mullvad-browser',
+    'mullvad-browser-bin': '.mullvad-browser',
+}
+PRIVATE_CACHE_GLOBS = ('*/*/startupCache', '*/*/*/startupCache')
+_LOADED = None
+
+
+def plugin_dirs():
+    dirs = []
+    sibling = Path(__file__).resolve().parent / 'plugins'
+    if sibling.is_dir():
+        dirs.append(sibling)
+    if LIB.is_dir() and LIB not in dirs:
+        dirs.append(LIB)
+    data = os.environ.get('XDG_DATA_HOME')
+    home = Path(data) if data else Path.home() / '.local' / 'share'
+    user = home / 'kos' / 'caption-buttons' / 'plugins'
+    if user.is_dir() and user not in dirs:
+        dirs.append(user)
+    return dirs
+
+
+def load_plugin_file(path):
+    spec = importlib.util.spec_from_file_location(f'kos_plugin_{path.stem}', path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f'cannot load {path}')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not getattr(module, 'ID', ''):
+        raise RuntimeError(f'{path} has no ID')
+    return module
+
+
+def plugins(directories=None):
+    global _LOADED
+    if directories is None and _LOADED is not None:
+        return _LOADED
+    loaded = []
+    seen = set()
+    for directory in (plugin_dirs() if directories is None else directories):
+        for path in sorted(Path(directory).glob('*.py')):
+            if path.name.startswith('_'):
+                continue
+            try:
+                module = load_plugin_file(path)
+            except Exception as exc:
+                print(f'ignore plugin {path}: {exc}', file=sys.stderr)
+                continue
+            if module.ID in seen:
+                print(f'ignore plugin {path}: {module.ID} is already loaded', file=sys.stderr)
+                continue
+            seen.add(module.ID)
+            loaded.append(module)
+    if directories is None:
+        _LOADED = loaded
+    return loaded
+
+
+def plugin_sheets():
+    found = []
+    seen = set()
+    for module in plugins():
+        for item in getattr(module, 'SHEETS', ()):
+            name = item['name']
+            if name in seen:
+                continue
+            seen.add(name)
+            found.append(Sheet(name, item['document'], item['root'], item['anchor']))
+    return found
+
+
+def plugin_cache_dirs(name):
+    dirs = []
+    for module in plugins():
+        table = getattr(module, 'CACHE_DIRS', {})
+        if name in table:
+            dirs.extend(table[name])
+    return dirs
+
+
+def plugin_portable_home(name):
+    for module in plugins():
+        home = getattr(module, 'PORTABLE_HOMES', {}).get(name)
+        if home:
+            return home
+    return None
+
+
+def optional_dirs():
+    dirs = []
+    sibling = Path(__file__).resolve().parent / 'plugins' / 'optional'
+    if sibling.is_dir():
+        dirs.append(sibling)
+    if OPTIONAL.is_dir() and OPTIONAL not in dirs:
+        dirs.append(OPTIONAL)
+    return dirs
+
+
+def optional_sources():
+    sources = {}
+    for directory in optional_dirs():
+        for path in sorted(Path(directory).glob('*.py')):
+            if path.name.startswith('_'):
+                continue
+            sources.setdefault(path.stem, path)
+            try:
+                module = load_plugin_file(path)
+            except Exception:
+                continue
+            if getattr(module, 'ID', ''):
+                sources.setdefault(module.ID, path)
+    return sources
+
+
+def optional_source(name):
+    if not name or Path(name).name != name or name.startswith('.'):
+        return None
+    return optional_sources().get(name)
+
+
+def install_optional_plugin(name):
+    source = optional_source(name)
+    if source is None:
+        print(f'unknown optional plugin: {name}', file=sys.stderr)
+        return False
+    LIB.mkdir(parents=True, exist_ok=True)
+    dest = LIB / source.name
+    place(dest, lambda temporary, source=source: shutil.copyfile(source, temporary))
+    print(f'enabled {name}')
+    return True
+
 
 # NextKDE shared/firefox/window-buttons.css, verbatim. Glyphs and the hover
 # block are filled in by render_theme() so the visual values live in one place.
@@ -263,13 +426,7 @@ class Sheet:
 
 
 BROWSER = Sheet(CSS_NAME, 'chrome://browser/content/browser.xhtml', '#main-window', ANCHOR)
-MAIL = Sheet(
-    b'chrome/classic/skin/classic/messenger/messenger.css',
-    'chrome://messenger/content/messenger.xhtml',
-    '#messengerWindow',
-    '.inline-toolbar,',
-)
-SHEETS = (BROWSER, MAIL)
+SHEETS = (BROWSER,)
 
 
 def check_theme(css, sheet):
@@ -484,10 +641,13 @@ def app_dir(path):
 def wants_jar(path):
     if path.name != 'omni.ja':
         return False
+    owners = [module for module in plugins() if hasattr(module, 'wants')]
+    if owners:
+        return any(module.wants(path) for module in owners)
     parent = path.parent.name.lower()
     if parent == 'browser':
         return app_dir(path).name.lower() not in SKIP_APPS
-    return parent in MAIL_APPS
+    return False
 
 
 def system_jar(path):
@@ -503,31 +663,73 @@ def system_jar(path):
 
 def cache_patterns(path):
     name = app_dir(path).name
-    dirs = CACHE_DIRS.get(name)
-    if dirs is None:
-        dirs = ('mozilla/firefox',) if name.startswith('firefox') else (name,)
-    return [f'{item}/*/startupCache' for item in dirs]
+    dirs = plugin_cache_dirs(name)
+    if not dirs:
+        dirs = list(CACHE_DIRS.get(name, ()))
+    if not dirs:
+        dirs = ['mozilla/firefox'] if name.startswith('firefox') else [name]
+    return [f'{item}/*/startupCache' for item in dict.fromkeys(dirs)]
 
 
-def clear_cache(path):
-    if not system_jar(path):
-        return
-    homes = [item for item in Path('/home').iterdir() if item.is_dir()]
+def iter_homes():
+    homes = []
+    home_root = Path('/home')
+    if home_root.is_dir():
+        homes.extend(item for item in home_root.iterdir() if item.is_dir())
     root = Path('/root')
     if root.is_dir():
         homes.append(root)
-    for home in homes:
-        cache_home = home / '.cache'
-        for pattern in cache_patterns(path):
-            for cache in cache_home.glob(pattern):
-                try:
-                    cache.resolve().relative_to(cache_home.resolve())
-                except ValueError:
-                    continue
-                if cache.is_symlink() or not cache.is_dir() or cache.name != 'startupCache':
-                    continue
-                shutil.rmtree(cache)
-                print(f'removed {cache}')
+    return homes
+
+
+def remove_startup_cache(cache, root, seen):
+    if cache.is_symlink() or not cache.is_dir() or cache.name != 'startupCache':
+        return False
+    try:
+        resolved = cache.resolve()
+        resolved.relative_to(root.resolve())
+    except ValueError:
+        return False
+    if resolved in seen:
+        return False
+    seen.add(resolved)
+    shutil.rmtree(cache)
+    print(f'removed {cache}')
+    return True
+
+
+def clear_private_cache(root, seen):
+    if not root.is_dir():
+        return False
+    removed = False
+    for pattern in PRIVATE_CACHE_GLOBS:
+        for cache in root.glob(pattern):
+            removed = remove_startup_cache(cache, root, seen) or removed
+    return removed
+
+
+def clear_cache(path, homes=None):
+    if homes is None:
+        homes = iter_homes()
+    seen = set()
+    removed = False
+    if system_jar(path):
+        for home in homes:
+            cache_home = home / '.cache'
+            if not cache_home.is_dir():
+                continue
+            for pattern in cache_patterns(path):
+                for cache in cache_home.glob(pattern):
+                    removed = remove_startup_cache(cache, cache_home, seen) or removed
+        portable = plugin_portable_home(app_dir(path).name) or PORTABLE_HOMES.get(app_dir(path).name)
+        if portable:
+            for home in homes:
+                removed = clear_private_cache(home / portable / '.cache', seen) or removed
+    # Tor and Mullvad tarballs set HOME to the directory that contains the
+    # launcher, so the startup cache lives beside browser/ rather than in
+    # the user's ~/.cache.
+    removed = clear_private_cache(path.parent.parent / '.cache', seen) or removed
+    return removed
 
 
 def stylesheet_text(src, target):
@@ -558,7 +760,8 @@ def patch(path):
     src = path.read_bytes()
     _, entries, _, _ = open_archive(src)
     present = []
-    for sheet in SHEETS:
+    sheets = plugin_sheets() or SHEETS
+    for sheet in sheets:
         matches = [entry for entry in entries if entry['name'] == sheet.name]
         if len(matches) > 1:
             raise Mismatch(f'archive contains multiple {sheet.name.decode()} stylesheets')
@@ -582,16 +785,47 @@ def patch(path):
     if not changed:
         print(f'skip {path}')
         return False
+    info = path.stat()
     temporary = path.with_name(path.name + '.kos-new')
     temporary.write_bytes(src)
-    os.chmod(temporary, path.stat().st_mode & 0o777)
+    os.chmod(temporary, info.st_mode & 0o777)
+    try:
+        os.chown(temporary, info.st_uid, info.st_gid)
+    except PermissionError:
+        if info.st_uid != os.geteuid() or info.st_gid != os.getegid():
+            temporary.unlink(missing_ok=True)
+            raise
     os.replace(temporary, path)
     print(f'patched {path}')
     return True
 
 
+def tor_bundles(home):
+    for module in plugins():
+        fn = getattr(module, 'tor_bundles', None)
+        if fn:
+            return fn(home)
+    root = home / '.local' / 'share'
+    if not root.is_dir():
+        return []
+    return [
+        jar for jar in root.glob('torbrowser/tbb/*/tor-browser/Browser/browser/omni.ja')
+        if jar.is_file() and wants_jar(jar)
+    ]
+
+
 def discover():
     found = []
+    delegated = False
+    homes = iter_homes()
+    for module in plugins():
+        fn = getattr(module, 'discover', None)
+        if not fn:
+            continue
+        delegated = True
+        found.extend(fn(ROOTS, homes))
+    if delegated:
+        return sorted(set(found))
     for root in ROOTS:
         if not root.is_dir():
             continue
@@ -599,10 +833,8 @@ def discover():
             for jar in root.glob(pattern):
                 if jar.is_file() and wants_jar(jar):
                     found.append(jar)
-        for name in MAIL_APPS:
-            jar = root / name / 'omni.ja'
-            if jar.is_file():
-                found.append(jar)
+    for home in iter_homes():
+        found.extend(tor_bundles(home))
     return sorted(set(found))
 
 
@@ -659,13 +891,14 @@ def stdin_tokens():
     return [line.strip() for line in data.decode('utf-8', 'replace').splitlines() if line.strip()]
 
 
-def selected():
-    if len(sys.argv) > 1:
-        tokens = sys.argv[1:]
-    elif not sys.stdin.isatty():
-        tokens = stdin_tokens()
-    else:
-        tokens = []
+def selected(tokens=None):
+    if tokens is None:
+        if len(sys.argv) > 1:
+            tokens = sys.argv[1:]
+        elif not sys.stdin.isatty():
+            tokens = stdin_tokens()
+        else:
+            tokens = []
     if not tokens:
         return discover()
     jars = []
@@ -678,10 +911,10 @@ def selected():
     return jars
 
 
-def patch_all():
+def patch_all(tokens=None):
     failed = False
     found = False
-    targets = selected()
+    targets = selected(tokens)
     if not targets:
         print('no Firefox browser archives found', file=sys.stderr)
         return 1
@@ -722,7 +955,51 @@ def place(dest, write):
         raise
 
 
-def install():
+def enable(name):
+    if not require_root():
+        return 1
+    if not install_optional_plugin(name):
+        return 1
+    return patch_all(tokens=[])
+
+
+def disable(name):
+    if not require_root():
+        return 1
+    source = optional_source(name)
+    if source is None:
+        print(f'unknown optional plugin: {name}', file=sys.stderr)
+        return 1
+    dest = LIB / source.name
+    if dest.is_symlink() or dest.exists():
+        dest.unlink()
+        print(f'disabled {name}')
+    else:
+        print(f'{name} is not enabled')
+    print('已打过的按钮会留到该程序下次升级，之后不再自动重打。')
+    return 0
+
+
+def install(args=()):
+    enabled = []
+    disabled = []
+    paths = []
+    for arg in args:
+        if arg in ('--thunderbird', '--with-thunderbird'):
+            enabled.append('thunderbird')
+        elif arg.startswith('--with-') and len(arg) > len('--with-'):
+            enabled.append(arg[len('--with-'):])
+        elif arg == '--without-thunderbird':
+            disabled.append('thunderbird')
+        elif arg.startswith('-'):
+            print(f'unknown option: {arg}', file=sys.stderr)
+            return 2
+        else:
+            paths.append(arg)
+    for name in enabled + disabled:
+        if optional_source(name) is None:
+            print(f'unknown optional plugin: {name}', file=sys.stderr)
+            return 2
     if not require_root():
         return 1
     source = Path(__file__).resolve()
@@ -732,10 +1009,39 @@ def install():
 
     place(BIN, write_script)
     place(HOOK, lambda temporary: temporary.write_text(HOOK_TEXT))
+    bundled = source.parent / 'plugins'
+    if bundled.is_dir() and bundled != LIB:
+        LIB.mkdir(parents=True, exist_ok=True)
+        for plugin in sorted(bundled.glob('*.py')):
+            dest = LIB / plugin.name
+
+            def write_plugin(temporary, source=plugin):
+                shutil.copyfile(source, temporary)
+
+            place(dest, write_plugin)
+            print(f'installed {dest}')
+    optional_bundled = bundled / 'optional'
+    if optional_bundled.is_dir() and optional_bundled != OPTIONAL:
+        OPTIONAL.mkdir(parents=True, exist_ok=True)
+        for plugin in sorted(optional_bundled.glob('*.py')):
+            dest = OPTIONAL / plugin.name
+
+            def write_optional(temporary, source=plugin):
+                shutil.copyfile(source, temporary)
+
+            place(dest, write_optional)
+            print(f'installed {dest}')
+    for name in enabled:
+        if not install_optional_plugin(name):
+            return 1
+    for name in disabled:
+        dest = LIB / optional_source(name).name
+        if dest.is_symlink() or dest.exists():
+            dest.unlink()
+            print(f'disabled {name}')
     print(f'installed {BIN}')
     print(f'installed {HOOK}')
-    del sys.argv[1]
-    return patch_all()
+    return patch_all(tokens=paths)
 
 
 def uninstall():
@@ -747,19 +1053,34 @@ def uninstall():
             print(f'removed {path}')
         else:
             print(f'absent {path}')
+    for directory in (LIB, OPTIONAL):
+        if directory.is_dir():
+            for plugin in sorted(directory.glob('*.py')):
+                plugin.unlink()
+                print(f'removed {plugin}')
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
     print('已打过的按钮会留到该浏览器下次升级，之后不再自动重打。')
     return 0
 
 
 def main():
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ''
+    args = sys.argv[1:]
+    cmd = args[0] if args else ''
     if cmd in ('-h', '--help', 'help'):
         print(__doc__.strip())
         return 0
     if cmd == 'install':
-        return install()
+        return install(args[1:])
     if cmd == 'uninstall':
         return uninstall()
+    if cmd in ('enable', 'disable'):
+        if len(args) != 2:
+            print(f'usage: {Path(sys.argv[0]).name} {cmd} NAME', file=sys.stderr)
+            return 2
+        return enable(args[1]) if cmd == 'enable' else disable(args[1])
     return patch_all()
 
 

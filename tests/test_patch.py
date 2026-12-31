@@ -1,5 +1,8 @@
+import contextlib
 import io
 import os
+import runpy
+import shutil
 import struct
 import subprocess
 import sys
@@ -90,11 +93,13 @@ class PatchTests(unittest.TestCase):
         self.jar = self.root / "browser" / "omni.ja"
         self.jar.parent.mkdir()
 
-    def cli(self, *paths, stdin_path=None):
+    def cli(self, *paths, stdin_path=None, env=None):
         command = [sys.executable, SCRIPT, *paths]
+        run_env = None if env is None else {**os.environ, **env}
         if stdin_path is None:
             return subprocess.run(
                 command, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=10,
+                env=run_env,
             )
         # Write the target before launch so the hook's nonblocking read sees it.
         read_fd, write_fd = os.pipe()
@@ -103,6 +108,7 @@ class PatchTests(unittest.TestCase):
                 targets.write(f"{stdin_path}\n")
             return subprocess.run(
                 command, stdin=stream, text=True, capture_output=True, timeout=10,
+                env=run_env,
             )
 
     def assert_patched(self, result, jar=None):
@@ -277,7 +283,7 @@ class PatchTests(unittest.TestCase):
         self.inspect(self.jar.read_bytes())
         self.assertEqual(self.jar.read_bytes(), first_patch)
 
-    def test_thunderbird_messenger_stylesheet(self):
+    def test_thunderbird_is_optional_and_patches_when_enabled(self):
         css = """\
 .titlebar-min > .toolbarbutton-icon {
     background-image: -moz-symbolic-icon(window-minimize-symbolic);
@@ -303,8 +309,24 @@ class PatchTests(unittest.TestCase):
         with zipfile.ZipFile(stream, "w") as archive:
             archive.writestr("keep.txt", b"untouched\n")
             archive.writestr(name, css)
-        jar.write_bytes(stream.getvalue())
-        self.assert_patched(self.cli(jar), jar)
+        original = stream.getvalue()
+        jar.write_bytes(original)
+
+        # Thunderbird support is off unless the optional plugin is enabled.
+        result = self.cli(jar)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"skip {jar}: no caption stylesheet", result.stdout)
+        self.assertEqual(jar.read_bytes(), original)
+
+        xdg = self.root / "xdg"
+        plugin_dir = xdg / "kos" / "caption-buttons" / "plugins"
+        plugin_dir.mkdir(parents=True)
+        shutil.copyfile(
+            SCRIPT.parent / "plugins" / "optional" / "thunderbird.py",
+            plugin_dir / "thunderbird.py",
+        )
+        env = {"XDG_DATA_HOME": str(xdg)}
+        self.assert_patched(self.cli(jar, env=env), jar)
         patched = jar.read_bytes()
         with zipfile.ZipFile(io.BytesIO(patched)) as archive:
             self.assertEqual(archive.read("keep.txt"), b"untouched\n")
@@ -315,7 +337,7 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(themed.count("background-image: var(--kos-visible-glyph, var(--kos-button-glyph));"), 4)
         self.assertNotIn("window-close-symbolic", themed)
         self.assertIn(".inline-toolbar,", themed)
-        result = self.cli(jar)
+        result = self.cli(jar, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"skip {jar}", result.stdout)
         self.assertEqual(jar.read_bytes(), patched)
@@ -326,10 +348,111 @@ class PatchTests(unittest.TestCase):
             archive.writestr(name, broken)
         original = stream.getvalue()
         jar.write_bytes(original)
-        result = self.cli(jar)
+        result = self.cli(jar, env=env)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("caption anchor is missing", result.stderr)
         self.assertEqual(jar.read_bytes(), original)
+
+
+class CacheTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tool = runpy.run_path(str(SCRIPT))
+
+    def test_cache_directories_for_supported_browsers(self):
+        expected = {
+            "/usr/lib/firefox/browser/omni.ja": "mozilla/firefox",
+            "/usr/lib/firefox-developer-edition/browser/omni.ja": "mozilla/firefox",
+            "/opt/firefox-esr/browser/omni.ja": "mozilla/firefox",
+            "/usr/lib/librewolf/browser/omni.ja": "librewolf",
+            "/usr/lib/floorp/browser/omni.ja": "floorp",
+            "/opt/zen-browser-bin/browser/omni.ja": "zen",
+            "/opt/waterfox/browser/omni.ja": "browserworks/waterfox",
+            "/opt/mullvad-browser/browser/omni.ja": "mullvad/mullvadbrowser",
+            "/usr/lib/firedragon/browser/omni.ja": "firedragon",
+            "/usr/lib/icecat/browser/omni.ja": "gnu/icecat",
+            "/opt/tor-browser/browser/omni.ja": "torproject/tor-browser",
+        }
+        for jar, prefix in expected.items():
+            patterns = self.tool["cache_patterns"](Path(jar))
+            self.assertIn(f"{prefix}/*/startupCache", patterns, jar)
+
+    def test_mullvad_cache_follows_rewritten_home(self):
+        home = self._home()
+        portable = home / ".mullvad-browser" / ".cache" / "mullvad" / "mullvadbrowser" / "p" / "startupCache"
+        portable.mkdir(parents=True)
+        kept = home / ".cache" / "mozilla" / "firefox" / "p" / "startupCache"
+        kept.mkdir(parents=True)
+        self.tool["clear_cache"](Path("/opt/mullvad-browser/browser/omni.ja"), homes=[home])
+        self.assertFalse(portable.exists())
+        self.assertTrue(kept.exists())
+
+    def test_tor_bundle_cache_is_next_to_the_launcher(self):
+        root = self._home()
+        bundle = root / "TorBrowser" / "Browser"
+        cache = bundle / ".cache" / "torproject" / "tor-browser" / "p" / "startupCache"
+        cache.mkdir(parents=True)
+        (cache / "entry").write_text("stale")
+        linked = bundle / ".cache" / "torproject" / "linked" / "startupCache"
+        linked.parent.mkdir()
+        outside = root / "outside"
+        outside.mkdir()
+        linked.symlink_to(outside, target_is_directory=True)
+        jar = bundle / "browser" / "omni.ja"
+        self.tool["clear_cache"](jar, homes=[])
+        self.assertFalse(cache.exists())
+        self.assertTrue(linked.is_symlink())
+        self.assertTrue(outside.exists())
+
+    def test_shipped_plugin_is_the_work_nextkde_does_not_do(self):
+        loaded = self.tool["plugins"]()
+        self.assertIn("beyond-firefox", [module.ID for module in loaded])
+
+    def test_thunderbird_is_not_loaded_from_repository_plugins(self):
+        loaded = self.tool["plugins"](directories=[SCRIPT.parent / "plugins"])
+        self.assertNotIn("thunderbird", [module.ID for module in loaded])
+
+    def test_optional_thunderbird_plugin_covers_only_mail_archives(self):
+        source = self.tool["optional_source"]("thunderbird")
+        self.assertIsNotNone(source)
+        self.assertEqual(source.name, "thunderbird.py")
+        module = self.tool["load_plugin_file"](source)
+        self.assertEqual(module.ID, "thunderbird")
+        self.assertTrue(module.wants(Path("/usr/lib/thunderbird/omni.ja")))
+        self.assertTrue(module.wants(Path("/opt/thunderbird-bin/omni.ja")))
+        self.assertTrue(module.wants(Path("/opt/betterbird/omni.ja")))
+        self.assertFalse(module.wants(Path("/usr/lib/thunderbird/browser/omni.ja")))
+        self.assertFalse(module.wants(Path("/usr/lib/firefox/browser/omni.ja")))
+        self.assertFalse(module.wants(Path("/usr/lib/thunderbird/other.ja")))
+        self.assertIsNone(self.tool["optional_source"]("beyond-firefox"))
+        self.assertIsNone(self.tool["optional_source"]("../thunderbird"))
+
+    def test_a_later_plugin_cannot_replace_an_id(self):
+        first = self._home() / "a"
+        second = self._home() / "b"
+        for directory, label in ((first, "first"), (second, "second")):
+            directory.mkdir()
+            (directory / f"{label}.py").write_text(
+                "ID = 'extra'\nCACHE_DIRS = {'extra-browser': ('%s',)}\n" % label
+            )
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            loaded = self.tool["plugins"](directories=[first, second])
+        self.assertEqual([module.ID for module in loaded], ["extra"])
+        self.assertEqual(loaded[0].CACHE_DIRS["extra-browser"], ("first",))
+        self.assertIn("already loaded", err.getvalue())
+
+    def test_tor_launcher_bundle_is_discovered_from_its_home(self):
+        home = self._home()
+        jar = home / ".local/share/torbrowser/tbb/x86_64/tor-browser/Browser/browser/omni.ja"
+        jar.parent.mkdir(parents=True)
+        jar.write_bytes(b"placeholder")
+        self.assertEqual(self.tool["tor_bundles"](home), [jar])
+
+    def _home(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        return Path(temp.name)
 
 
 if __name__ == "__main__":
