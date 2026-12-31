@@ -1,5 +1,7 @@
 # firefox-csd-buttons
 
+**简体中文** · [English](README.en.md)
+
 在 Arch Linux 及使用 pacman 的衍生发行版上，把 Firefox 系浏览器自绘的标题栏按钮改为 NextKDE 风格的彩色圆点。Thunderbird 和 Betterbird 可通过同一个可选插件启用。
 
 [![Firefox 新标签页右上角的黄、绿、红三个窗口按钮](docs/images/firefox-csd-buttons.png)](docs/images/firefox-csd-buttons.png)

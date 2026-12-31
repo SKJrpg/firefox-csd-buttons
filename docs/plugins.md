@@ -1,5 +1,7 @@
 # 插件开发
 
+**简体中文** · [English](plugins.en.md)
+
 [返回使用说明](../README.md) · [目标路径与归档格式](compatibility.md) · [运行测试](../CONTRIBUTING.md)
 
 上游 NextKDE 通过 `userChrome.css` 为官方 Firefox 设置样式。本项目通过插件声明要处理的 `omni.ja`、样式表和缓存位置。归档校验、主题迁移和写入由 [主脚本](../kos-caption-buttons) 统一处理。

@@ -1,5 +1,7 @@
 # 兼容性与验证记录
 
+**简体中文** · [English](compatibility.en.md)
+
 [返回使用说明](../README.md) · [插件机制](plugins.md) · [测试方法](../CONTRIBUTING.md)
 
 ## 目标路径
