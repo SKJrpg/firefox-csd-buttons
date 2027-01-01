@@ -88,12 +88,13 @@ class PatchTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.script = SCRIPT
         self.xdg = self.root / "xdg"
         self.jar = self.root / "browser" / "omni.ja"
         self.jar.parent.mkdir()
 
     def cli(self, *paths, stdin_path=None):
-        command = [sys.executable, "-B", SCRIPT, *paths]
+        command = [sys.executable, "-B", self.script, *paths]
         run_env = {**os.environ, "XDG_DATA_HOME": str(self.xdg)}
         if stdin_path is None:
             return subprocess.run(
@@ -318,6 +319,12 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(jar.read_bytes(), original)
 
         plugin_dir = self.xdg / "kos" / "caption-buttons" / "plugins"
+        if os.geteuid() == 0:
+            # Root never imports personal plugins. Use a private checkout for this test.
+            self.script = self.root / SCRIPT.name
+            shutil.copyfile(SCRIPT, self.script)
+            shutil.copytree(SCRIPT.parent / "lib", self.root / "lib")
+            plugin_dir = self.root / "plugins"
         plugin_dir.mkdir(parents=True)
         shutil.copyfile(
             SCRIPT.parent / "plugins" / "optional" / "thunderbird.py",
