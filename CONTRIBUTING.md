@@ -4,14 +4,21 @@
 
 [返回使用说明](README.md) · [插件开发](docs/plugins.md) · [兼容性与验证记录](docs/compatibility.md)
 
-仓库保留单个可执行脚本和独立插件。在 Linux 上运行测试只需要 Python 3 标准库。开发时可以直接从仓库根目录执行脚本，无需安装系统钩子。
+仓库保留单个命令行入口，运行模块和应用插件分别维护。Linux 上的单元测试使用 Python 3.9 及以上版本的标准库。如有 `apt-config` 则另外检查钩子语法。开发时可以直接从仓库根目录执行脚本，无需安装系统钩子。
 
 ## 从哪里改起
 
 | 路径 | 职责 |
 | --- | --- |
-| [kos-caption-buttons](kos-caption-buttons) | 命令行入口、样式渲染、归档校验与重建、安装和 pacman 钩子 |
+| [kos-caption-buttons](kos-caption-buttons) | `kos-cb` 指向的命令行入口，按子命令加载模块 |
+| [lib/core/](lib/core/) | 目标选择、样式渲染、归档校验与重建、启动缓存 |
+| [lib/hooks/](lib/hooks/) | 根据系统和工具选择后端，生成钩子配置，处理事务。没有目标的事务直接结束 |
+| [lib/packages/](lib/packages/) | 通过 pacman、dpkg 或 RPM 查询本地文件列表 |
+| [lib/deployment/](lib/deployment/) | 部署、切换后端、安装失败回滚和卸载 |
+| [lib/diagnostics/](lib/diagnostics/) | `doctor` 只读检查，不加载安装器和应用插件 |
+| [lib/plugins.py](lib/plugins.py) | 应用插件的加载顺序和接口 |
 | [plugins/](plugins/) | 内置浏览器目标，按需启用的插件放在 `optional/`。详见[插件开发](docs/plugins.md) |
+| [tests/test_hooks.py](tests/test_hooks.py) | 模拟不同发行版、事务输入、安装记录和后端切换 |
 | [tests/test_patch.py](tests/test_patch.py) | 通过命令行验证普通 ZIP、Mozilla 优化归档、压缩、迁移、异常保护和模拟升级 |
 | [tests/test_plugins.py](tests/test_plugins.py) | 插件发现、启动缓存和临时目录中的安装、启用、禁用、卸载 |
 | [tests/fixtures/](tests/fixtures/) | 用于逐字节比对的 CSS 样本 |
@@ -22,12 +29,13 @@
 在仓库根目录以普通用户身份运行以下命令。测试在临时目录构造归档，可离线执行，无需已安装的浏览器。
 
 ```sh
-python3 -B kos-caption-buttons --help
+./kos-cb --help
+./kos-cb doctor
 python3 -B -m unittest discover -s tests -v
 git diff --check
 ```
 
-[GitHub Actions](.github/workflows/tests.yml) 在拉取请求和 `main` 分支更新时使用 Python 3.12、3.13、3.14 检查入口和测试套件。测试会模拟安装需要的权限操作，不会调用 pacman 安装软件。
+[GitHub Actions](.github/workflows/tests.yml) 在拉取请求和 `main` 分支更新时使用 Python 3.12、3.13、3.14 检查入口和测试套件。测试会模拟安装需要的权限操作，不会调用包管理器安装软件。
 
 ## 在归档副本上试用
 
@@ -41,9 +49,9 @@ git diff --check
     mkdir "$workdir/browser"
     jar="$workdir/browser/omni.ja"
     cp /usr/lib/firefox/browser/omni.ja "$jar"
-    python3 -B kos-caption-buttons "$jar"
+    python3 -B kos-cb "$jar"
     cp "$jar" "$workdir/first.ja"
-    python3 -B kos-caption-buttons "$jar"
+    python3 -B kos-cb "$jar"
     cmp "$workdir/first.ja" "$jar"
 )
 ```

@@ -3,12 +3,18 @@
 import contextlib
 import io
 import os
+import subprocess
 import tempfile
 import unittest
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from unittest import mock
+
+from lib.common import Paths
+from lib.core.cache import cache_patterns, clear_cache
+from lib.deployment.install import install, set_plugin
+from lib.deployment.uninstall import uninstall
+from lib.hooks.manager import HOOKS
+from lib.plugins import Registry, load_plugin_file, load_plugins, optional_source
 
 SCRIPT = Path(__file__).resolve().parents[1] / "kos-caption-buttons"
 
@@ -20,12 +26,8 @@ class ToolTestCase(unittest.TestCase):
         self.home = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(mock.patch.dict(os.environ, XDG_DATA_HOME=str(self.home / "xdg")))
 
-        # The executable has no .py suffix. Give each test a fresh plugin cache.
-        loader = SourceFileLoader("caption_buttons", str(SCRIPT))
-        self.tool = module_from_spec(spec_from_loader(loader.name, loader))
-        loader.exec_module(self.tool)
-        self.tool.LIB = self.home / "lib" / "plugins"
-        self.tool.OPTIONAL = self.home / "lib" / "optional"
+        self.paths = Paths(root=self.home)
+        self.registry = Registry(self.paths)
 
 
 class CacheTests(ToolTestCase):
@@ -44,7 +46,7 @@ class CacheTests(ToolTestCase):
             "/opt/tor-browser/browser/omni.ja": "torproject/tor-browser",
         }
         for jar, prefix in expected.items():
-            patterns = self.tool.cache_patterns(Path(jar))
+            patterns = cache_patterns(Path(jar), self.registry)
             self.assertIn(f"{prefix}/*/startupCache", patterns, jar)
 
     def test_mullvad_cache_follows_rewritten_home(self):
@@ -53,7 +55,7 @@ class CacheTests(ToolTestCase):
         portable.mkdir(parents=True)
         kept = home / ".cache" / "mozilla" / "firefox" / "p" / "startupCache"
         kept.mkdir(parents=True)
-        self.tool.clear_cache(Path("/opt/mullvad-browser/browser/omni.ja"), homes=[home])
+        clear_cache(home / "opt/mullvad-browser/browser/omni.ja", self.registry, homes=[home])
         self.assertFalse(portable.exists())
         self.assertTrue(kept.exists())
 
@@ -69,7 +71,7 @@ class CacheTests(ToolTestCase):
         outside.mkdir()
         linked.symlink_to(outside, target_is_directory=True)
         jar = bundle / "browser" / "omni.ja"
-        self.tool.clear_cache(jar, homes=[])
+        clear_cache(jar, self.registry, homes=[])
         self.assertFalse(cache.exists())
         self.assertTrue(linked.is_symlink())
         self.assertTrue(outside.exists())
@@ -77,18 +79,18 @@ class CacheTests(ToolTestCase):
 
 class PluginTests(ToolTestCase):
     def test_loads_bundled_browser_plugin_by_default(self):
-        loaded = self.tool.plugins()
+        loaded = self.registry.modules
         self.assertIn("beyond-firefox", [module.ID for module in loaded])
 
     def test_thunderbird_is_not_loaded_from_repository_plugins(self):
-        loaded = self.tool.plugins(directories=[SCRIPT.parent / "plugins"])
+        loaded = load_plugins(directories=[SCRIPT.parent / "plugins"])
         self.assertNotIn("thunderbird", [module.ID for module in loaded])
 
     def test_optional_thunderbird_plugin_covers_only_mail_archives(self):
-        source = self.tool.optional_source("thunderbird")
+        source = optional_source(self.paths, "thunderbird")
         self.assertIsNotNone(source)
         self.assertEqual(source.name, "thunderbird.py")
-        module = self.tool.load_plugin_file(source)
+        module = load_plugin_file(source)
         self.assertEqual(module.ID, "thunderbird")
         self.assertTrue(module.wants(Path("/usr/lib/thunderbird/omni.ja")))
         self.assertTrue(module.wants(Path("/opt/thunderbird-bin/omni.ja")))
@@ -96,8 +98,8 @@ class PluginTests(ToolTestCase):
         self.assertFalse(module.wants(Path("/usr/lib/thunderbird/browser/omni.ja")))
         self.assertFalse(module.wants(Path("/usr/lib/firefox/browser/omni.ja")))
         self.assertFalse(module.wants(Path("/usr/lib/thunderbird/other.ja")))
-        self.assertIsNone(self.tool.optional_source("beyond-firefox"))
-        self.assertIsNone(self.tool.optional_source("../thunderbird"))
+        self.assertIsNone(optional_source(self.paths, "beyond-firefox"))
+        self.assertIsNone(optional_source(self.paths, "../thunderbird"))
 
     def test_a_later_plugin_cannot_replace_an_id(self):
         first = self.home / "a"
@@ -109,7 +111,7 @@ class PluginTests(ToolTestCase):
             )
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            loaded = self.tool.plugins(directories=[first, second])
+            loaded = load_plugins(directories=[first, second])
         self.assertEqual([module.ID for module in loaded], ["extra"])
         self.assertEqual(loaded[0].CACHE_DIRS["extra-browser"], ("first",))
         self.assertIn("already loaded", err.getvalue())
@@ -119,47 +121,83 @@ class PluginTests(ToolTestCase):
         jar = home / ".local/share/torbrowser/tbb/x86_64/tor-browser/Browser/browser/omni.ja"
         jar.parent.mkdir(parents=True)
         jar.write_bytes(b"placeholder")
-        self.assertEqual(self.tool.tor_bundles(home), [jar])
+        self.assertEqual(self.registry.tor_bundles(home), [jar])
 
 
 class InstallTests(ToolTestCase):
     def setUp(self):
         super().setUp()
-        self.tool.BIN = self.home / "bin" / SCRIPT.name
-        self.tool.HOOK = self.home / "hooks" / "zz-kos-caption-buttons.hook"
-        self.tool.require_root = mock.Mock(return_value=True)
-        self.tool.patch_all = mock.Mock(return_value=0)
-        self.stack.enter_context(mock.patch.object(os, "chown"))
+        self.shortcut = self.paths.shortcut
+        self.hook = self.home / HOOKS["pacman"]
+        self.stack.enter_context(mock.patch("os.geteuid", return_value=0))
+        self.patch_all = self.stack.enter_context(mock.patch("lib.deployment.install.patch_all", return_value=0))
+        self.stack.enter_context(mock.patch("lib.hooks.manager.shutil.which", return_value="/usr/bin/pacman"))
+        (self.home / "etc").mkdir()
+        (self.home / "etc/os-release").write_text("ID=arch\n")
         self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
     def test_install_manage_optional_plugin_and_uninstall(self):
-        tool = self.tool
-        self.assertEqual(tool.install(), 0)
-        self.assertEqual(tool.BIN.read_bytes(), SCRIPT.read_bytes())
-        self.assertTrue(os.access(tool.BIN, os.X_OK))
-        self.assertIn("Exec = /usr/local/bin/kos-caption-buttons", tool.HOOK.read_text())
-        self.assertTrue((tool.LIB / "beyond_firefox.py").is_file())
-        source = tool.OPTIONAL / "thunderbird.py"
-        enabled = tool.LIB / "thunderbird.py"
+        self.assertEqual(install(self.paths, []), 0)
+        self.assertEqual(self.paths.binary.read_bytes(), SCRIPT.read_bytes())
+        self.assertTrue(os.access(self.paths.binary, os.X_OK))
+        self.assertTrue((self.paths.home / "lib/core/archive.py").is_file())
+        result = subprocess.run([self.shortcut, "doctor", "--no-hook"], cwd=self.home,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("manual -> manual", result.stdout)
+        self.assertIn("Exec = /usr/local/bin/kos-caption-buttons hook pacman", self.hook.read_text())
+        self.assertTrue((self.paths.plugins / "beyond_firefox.py").is_file())
+        source = self.paths.optional / "thunderbird.py"
+        enabled = self.paths.plugins / "thunderbird.py"
         self.assertTrue(source.is_file())
         self.assertFalse(enabled.exists())
-        tool.patch_all.assert_called_once_with(tokens=[])
+        self.patch_all.assert_called_once_with(self.paths, [], "pacman", system_only=True)
 
-        self.assertEqual(tool.enable("thunderbird"), 0)
+        self.assertEqual(set_plugin(self.paths, "thunderbird", True), 0)
         self.assertEqual(enabled.read_bytes(), source.read_bytes())
-        self.assertEqual(tool.disable("thunderbird"), 0)
+        self.assertEqual(set_plugin(self.paths, "thunderbird", False), 0)
         self.assertFalse(enabled.exists())
         self.assertTrue(source.is_file())
 
-        self.assertEqual(tool.uninstall(), 0)
-        for path in (tool.BIN, tool.HOOK, source, tool.LIB / "beyond_firefox.py"):
+        self.assertEqual(uninstall(self.paths), 0)
+        self.assertFalse(self.shortcut.is_symlink())
+        self.assertFalse(self.paths.record.exists())
+        self.assertFalse((self.paths.home / "lib").exists())
+        for path in (self.paths.binary, self.hook, source, self.paths.plugins / "beyond_firefox.py"):
             self.assertFalse(path.exists(), path)
 
+    def test_short_and_long_commands_match_in_checkout_and_after_reinstall(self):
+        expected = subprocess.check_output([SCRIPT, "--help"])
+        self.assertIn(b"kos-cb", expected)
+        self.assertEqual(subprocess.check_output([SCRIPT.with_name("kos-cb"), "--help"]), expected)
+        for _ in range(2):
+            self.assertEqual(install(self.paths, []), 0)
+            self.assertTrue(self.shortcut.is_symlink())
+            self.assertTrue(self.shortcut.samefile(self.paths.binary))
+            self.assertEqual(subprocess.check_output([self.shortcut, "--help"]), expected)
+
+    def test_install_and_uninstall_preserve_an_unrelated_short_command(self):
+        self.shortcut.parent.mkdir(parents=True)
+        self.shortcut.write_text("unrelated")
+        with contextlib.redirect_stderr(io.StringIO()) as warnings:
+            self.assertEqual(install(self.paths, []), 0)
+        self.assertIn(str(self.paths.binary), warnings.getvalue())
+        self.assertEqual(uninstall(self.paths), 0)
+        self.assertEqual(self.shortcut.read_text(), "unrelated")
+
+    def test_install_and_uninstall_preserve_a_foreign_dangling_symlink(self):
+        self.shortcut.parent.mkdir(parents=True)
+        self.shortcut.symlink_to("another-tool")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(install(self.paths, []), 0)
+        self.assertEqual(uninstall(self.paths), 0)
+        self.assertEqual(os.readlink(self.shortcut), "another-tool")
+
     def test_install_flags_control_thunderbird(self):
-        enabled = self.tool.LIB / "thunderbird.py"
-        self.assertEqual(self.tool.install(["--thunderbird"]), 0)
+        enabled = self.paths.plugins / "thunderbird.py"
+        self.assertEqual(install(self.paths, ["--thunderbird"]), 0)
         self.assertTrue(enabled.is_file())
-        self.assertEqual(self.tool.install(["--without-thunderbird"]), 0)
+        self.assertEqual(install(self.paths, ["--without-thunderbird"]), 0)
         self.assertFalse(enabled.exists())
 
 

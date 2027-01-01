@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Optional Thunderbird and Betterbird caption buttons.
 
-Off by default. Enable with `sudo kos-caption-buttons enable thunderbird`
-or install with `sudo python3 kos-caption-buttons install --thunderbird`.
+Off by default. Enable with `sudo kos-cb enable thunderbird`
+or install with `sudo ./kos-cb install --thunderbird`.
 """
 
 ID = 'thunderbird'
