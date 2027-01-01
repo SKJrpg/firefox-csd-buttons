@@ -22,10 +22,12 @@
 ```sh
 git clone https://github.com/SKJrpg/firefox-csd-buttons.git
 cd firefox-csd-buttons
-sudo python3 kos-caption-buttons install
+sudo ./kos-cb install
 ```
 
-安装命令会将脚本复制到 `/usr/local/bin/kos-caption-buttons`，安装[插件](docs/plugins.md)，写入 `/etc/pacman.d/hooks/zz-kos-caption-buttons.hook`，并立即扫描已安装的目标。重新启动应用即可查看效果。以后 pacman 安装或升级匹配的软件包时，钩子会自动重新应用补丁。
+安装后，`kos-cb` 和原命令 `kos-caption-buttons` 指向同一份脚本。旧版用户更新源码后，重新运行 `sudo ./kos-cb install` 即可添加短命令。如果 `/usr/local/bin/kos-cb` 已被其他程序占用，安装器会保留它并提示你使用原命令。
+
+安装器会安装[插件](docs/plugins.md)，写入 `/etc/pacman.d/hooks/zz-kos-caption-buttons.hook`，并立即扫描已安装的目标。重新启动应用即可查看效果。以后 pacman 安装或升级匹配的软件包时，钩子会自动重新应用补丁。
 
 | 目标 | 默认行为 |
 | --- | --- |
@@ -41,28 +43,28 @@ sudo python3 kos-caption-buttons install
 安装时要同时处理 Thunderbird 和 Betterbird，可把上面的安装命令换成下面这条。
 
 ```sh
-sudo python3 kos-caption-buttons install --thunderbird
+sudo ./kos-cb install --thunderbird
 ```
 
 已安装后可以直接运行以下命令。
 
 | 操作 | 命令 |
 | --- | --- |
-| 查看帮助 | `kos-caption-buttons --help` |
-| 重新扫描所有已启用的目标 | `sudo kos-caption-buttons` |
-| 仅处理指定软件包 | `sudo kos-caption-buttons firefox` |
-| 启用邮件客户端插件并重新扫描 | `sudo kos-caption-buttons enable thunderbird` |
-| 停止为邮件客户端应用补丁 | `sudo kos-caption-buttons disable thunderbird` |
-| 卸载脚本、钩子及系统插件 | `sudo kos-caption-buttons uninstall` |
+| 查看帮助 | `kos-cb --help` |
+| 重新扫描所有已启用的目标 | `sudo kos-cb` |
+| 仅处理指定软件包 | `sudo kos-cb firefox` |
+| 启用邮件客户端插件并重新扫描 | `sudo kos-cb enable thunderbird` |
+| 停止为邮件客户端应用补丁 | `sudo kos-cb disable thunderbird` |
+| 卸载脚本、钩子及系统插件 | `sudo kos-cb uninstall` |
 
-重新安装时可用 `install --without-thunderbird` 关闭邮件客户端插件。禁用插件不会撤销已写入的样式。如需立即恢复，请先禁用相应插件或卸载工具，再通过原安装渠道重装目标应用。也可以在仓库中运行 `sudo python3 kos-caption-buttons uninstall` 卸载工具。
+重新安装时可用 `install --without-thunderbird` 关闭邮件客户端插件。禁用插件不会撤销已写入的样式。如需立即恢复，请先禁用相应插件或卸载工具，再通过原安装渠道重装目标应用。也可以在仓库中运行 `sudo ./kos-cb uninstall` 卸载工具。
 
 ### Tor Browser 自更新
 
 Tor Browser 的自更新会替换归档。Launcher 用户可重新运行扫描命令。手动解压的版本可直接指定自己有写权限的归档路径。
 
 ```sh
-kos-caption-buttons ~/Applications/tor-browser/Browser/browser/omni.ja
+kos-cb ~/Applications/tor-browser/Browser/browser/omni.ja
 ```
 
 ### 如何看运行结果

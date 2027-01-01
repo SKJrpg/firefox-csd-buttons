@@ -22,7 +22,7 @@ The project consists of a single executable script and separate plugins. The tes
 Run these commands from the repository root as a regular user. The tests build archives in temporary directories and run offline without an installed browser.
 
 ```sh
-python3 -B kos-caption-buttons --help
+python3 -B kos-cb --help
 python3 -B -m unittest discover -s tests -v
 git diff --check
 ```
@@ -41,9 +41,9 @@ This example copies a system Firefox archive to a temporary directory, applies t
     mkdir "$workdir/browser"
     jar="$workdir/browser/omni.ja"
     cp /usr/lib/firefox/browser/omni.ja "$jar"
-    python3 -B kos-caption-buttons "$jar"
+    python3 -B kos-cb "$jar"
     cp "$jar" "$workdir/first.ja"
-    python3 -B kos-caption-buttons "$jar"
+    python3 -B kos-cb "$jar"
     cmp "$workdir/first.ja" "$jar"
 )
 ```

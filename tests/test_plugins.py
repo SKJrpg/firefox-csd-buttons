@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
@@ -126,6 +127,7 @@ class InstallTests(ToolTestCase):
     def setUp(self):
         super().setUp()
         self.tool.BIN = self.home / "bin" / SCRIPT.name
+        self.shortcut = self.tool.BIN.with_name("kos-cb")
         self.tool.HOOK = self.home / "hooks" / "zz-kos-caption-buttons.hook"
         self.tool.require_root = mock.Mock(return_value=True)
         self.tool.patch_all = mock.Mock(return_value=0)
@@ -152,8 +154,36 @@ class InstallTests(ToolTestCase):
         self.assertTrue(source.is_file())
 
         self.assertEqual(tool.uninstall(), 0)
+        self.assertFalse(self.shortcut.is_symlink())
         for path in (tool.BIN, tool.HOOK, source, tool.LIB / "beyond_firefox.py"):
             self.assertFalse(path.exists(), path)
+
+    def test_short_and_long_commands_match_in_checkout_and_after_reinstall(self):
+        expected = subprocess.check_output([SCRIPT, "--help"])
+        self.assertIn(b"kos-cb", expected)
+        self.assertEqual(subprocess.check_output([SCRIPT.with_name("kos-cb"), "--help"]), expected)
+        for _ in range(2):
+            self.assertEqual(self.tool.install(), 0)
+            self.assertTrue(self.shortcut.is_symlink())
+            self.assertTrue(self.shortcut.samefile(self.tool.BIN))
+            self.assertEqual(subprocess.check_output([self.shortcut, "--help"]), expected)
+
+    def test_install_and_uninstall_preserve_an_unrelated_short_command(self):
+        self.shortcut.parent.mkdir()
+        self.shortcut.write_text("unrelated")
+        with contextlib.redirect_stderr(io.StringIO()) as warnings:
+            self.assertEqual(self.tool.install(), 0)
+        self.assertIn(str(self.tool.BIN), warnings.getvalue())
+        self.assertEqual(self.tool.uninstall(), 0)
+        self.assertEqual(self.shortcut.read_text(), "unrelated")
+
+    def test_install_and_uninstall_preserve_a_foreign_dangling_symlink(self):
+        self.shortcut.parent.mkdir()
+        self.shortcut.symlink_to("another-tool")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.tool.install(), 0)
+        self.assertEqual(self.tool.uninstall(), 0)
+        self.assertEqual(os.readlink(self.shortcut), "another-tool")
 
     def test_install_flags_control_thunderbird(self):
         enabled = self.tool.LIB / "thunderbird.py"

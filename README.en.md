@@ -22,10 +22,12 @@ You need Python 3 and pacman. The script uses only the Python standard library. 
 ```sh
 git clone https://github.com/SKJrpg/firefox-csd-buttons.git
 cd firefox-csd-buttons
-sudo python3 kos-caption-buttons install
+sudo ./kos-cb install
 ```
 
-The installer copies the script to `/usr/local/bin/kos-caption-buttons`, installs the [plugins](docs/plugins.en.md), writes `/etc/pacman.d/hooks/zz-kos-caption-buttons.hook` and immediately scans for installed applications to patch. Restart the application to see the buttons. The hook reapplies the patch whenever pacman installs or upgrades a matching package.
+After installation, `kos-cb` and the original `kos-caption-buttons` command run the same script. To add the short command to an existing installation, update your checkout and run `sudo ./kos-cb install` again. If another program already uses `/usr/local/bin/kos-cb`, the installer leaves it in place and tells you to use the original command.
+
+The installer sets up the [plugins](docs/plugins.en.md), writes `/etc/pacman.d/hooks/zz-kos-caption-buttons.hook` and immediately scans for installed applications to patch. Restart the application to see the buttons. The hook reapplies the patch whenever pacman installs or upgrades a matching package.
 
 | Target | Default behavior |
 | --- | --- |
@@ -41,28 +43,28 @@ See the [compatibility notes](docs/compatibility.en.md) for the versions tested 
 To include Thunderbird and Betterbird, run the installer with the mail plugin enabled.
 
 ```sh
-sudo python3 kos-caption-buttons install --thunderbird
+sudo ./kos-cb install --thunderbird
 ```
 
 Once installed, you can run these commands from any directory.
 
 | Task | Command |
 | --- | --- |
-| Show help | `kos-caption-buttons --help` |
-| Rescan all enabled targets | `sudo kos-caption-buttons` |
-| Patch a specific package | `sudo kos-caption-buttons firefox` |
-| Enable the mail plugin and rescan | `sudo kos-caption-buttons enable thunderbird` |
-| Stop applying patches to mail clients | `sudo kos-caption-buttons disable thunderbird` |
-| Remove the script, hook and system plugins | `sudo kos-caption-buttons uninstall` |
+| Show help | `kos-cb --help` |
+| Rescan all enabled targets | `sudo kos-cb` |
+| Patch a specific package | `sudo kos-cb firefox` |
+| Enable the mail plugin and rescan | `sudo kos-cb enable thunderbird` |
+| Stop applying patches to mail clients | `sudo kos-cb disable thunderbird` |
+| Remove the script, hook and system plugins | `sudo kos-cb uninstall` |
 
-To disable the mail plugin during reinstallation, use `install --without-thunderbird`. Disabling a plugin leaves existing patches in place. To restore the original appearance immediately, disable the relevant plugin or uninstall the tool, then reinstall the application from its original source. You can also uninstall the tool from the repository with `sudo python3 kos-caption-buttons uninstall`.
+To disable the mail plugin during reinstallation, use `install --without-thunderbird`. Disabling a plugin leaves existing patches in place. To restore the original appearance immediately, disable the relevant plugin or uninstall the tool, then reinstall the application from its original source. You can also uninstall the tool from the repository with `sudo ./kos-cb uninstall`.
 
 ### Tor Browser updates
 
 Tor Browser replaces its archive when it updates itself. If you use Tor Browser Launcher, run the rescan command again. For a manually unpacked copy, pass the path to the archive directly if you have write access.
 
 ```sh
-kos-caption-buttons ~/Applications/tor-browser/Browser/browser/omni.ja
+kos-cb ~/Applications/tor-browser/Browser/browser/omni.ja
 ```
 
 ### Understanding the output

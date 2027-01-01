@@ -22,7 +22,7 @@
 在仓库根目录以普通用户身份运行以下命令。测试在临时目录构造归档，可离线执行，无需已安装的浏览器。
 
 ```sh
-python3 -B kos-caption-buttons --help
+python3 -B kos-cb --help
 python3 -B -m unittest discover -s tests -v
 git diff --check
 ```
@@ -41,9 +41,9 @@ git diff --check
     mkdir "$workdir/browser"
     jar="$workdir/browser/omni.ja"
     cp /usr/lib/firefox/browser/omni.ja "$jar"
-    python3 -B kos-caption-buttons "$jar"
+    python3 -B kos-cb "$jar"
     cp "$jar" "$workdir/first.ja"
-    python3 -B kos-caption-buttons "$jar"
+    python3 -B kos-cb "$jar"
     cmp "$workdir/first.ja" "$jar"
 )
 ```

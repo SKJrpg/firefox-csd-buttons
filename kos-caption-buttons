@@ -1,6 +1,11 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Patch Firefox caption buttons on Arch Linux.
+"""kos-cb — Patch Firefox caption buttons on Arch Linux.
+
+    kos-cb [PACKAGE | PATH ...]
+
+Run without arguments to rescan all enabled targets. The original command
+kos-caption-buttons accepts the same arguments.
 
 NextKde styles only official Firefox, and only by writing userChrome.css.
 Everything it leaves alone is a plugin: other Gecko browsers, omni.ja
@@ -20,22 +25,24 @@ claims it.
 Thunderbird and Betterbird ship as an optional plugin in plugins/optional/.
 They stay off until enabled, either with
 
-    sudo kos-caption-buttons enable thunderbird
+    sudo kos-cb enable thunderbird
 
 or during installation with
 
-    sudo python3 kos-caption-buttons install --thunderbird
+    sudo ./kos-cb install --thunderbird
 
 disable thunderbird removes the enabled copy; archives already patched keep
 the buttons until the next upgrade. install --without-thunderbird disables it
 as part of installation.
 
-    sudo python3 kos-caption-buttons install
+    sudo ./kos-cb install
 
-install copies this script to /usr/local/bin and adds a pacman hook so a
-later upgrade reapplies the patch. uninstall removes both. Jars already on
-this theme are left untouched. A jar without the Firefox caption stylesheet
-is skipped. If that stylesheet no longer matches, the jar is not modified.
+The installer creates both commands in /usr/local/bin and adds a pacman
+hook to reapply the patch after upgrades. Run sudo kos-cb uninstall to
+remove the commands and the hook.
+
+Archives with this theme or without the Firefox caption stylesheet are
+skipped. If that stylesheet no longer matches, the archive is not modified.
 
 The button theme is derived from NextKde/NextKde at commit
 324aabe0ce72e944955503a37b7c0b3297b84a97: shared/firefox/window-buttons.css
@@ -59,6 +66,7 @@ CSS_NAME = b'chrome/browser/skin/classic/browser/browser.css'
 ROOTS = (Path('/usr/lib'), Path('/opt'))
 SKIP_APPS = {'thunderbird', 'betterbird'}
 BIN = Path('/usr/local/bin/kos-caption-buttons')
+SHORT_NAME = 'kos-cb'
 LIB = Path('/usr/local/lib/kos-caption-buttons/plugins')
 OPTIONAL = Path('/usr/local/lib/kos-caption-buttons/optional')
 HOOK = Path('/etc/pacman.d/hooks/zz-kos-caption-buttons.hook')
@@ -937,7 +945,7 @@ def patch_all(tokens=None):
 
 def require_root():
     if os.geteuid() != 0:
-        print('需要 root：sudo python3 kos-caption-buttons install', file=sys.stderr)
+        print('需要 root 权限，请使用 sudo 重新运行此命令。', file=sys.stderr)
         return False
     return True
 
@@ -980,6 +988,21 @@ def disable(name):
     return 0
 
 
+def is_command_link(path):
+    return path.is_symlink() and os.readlink(path) == BIN.name
+
+
+def install_shortcut():
+    shortcut = BIN.with_name(SHORT_NAME)
+    try:
+        shortcut.symlink_to(BIN.name)
+    except FileExistsError:
+        if not is_command_link(shortcut):
+            print(f'kept existing {shortcut}, use {BIN} instead', file=sys.stderr)
+            return
+    print(f'installed {shortcut} -> {BIN.name}')
+
+
 def install(args=()):
     enabled = []
     disabled = []
@@ -1008,6 +1031,7 @@ def install(args=()):
         shutil.copyfile(source, temporary)
 
     place(BIN, write_script)
+    install_shortcut()
     place(HOOK, lambda temporary: temporary.write_text(HOOK_TEXT))
     bundled = source.parent / 'plugins'
     if bundled.is_dir() and bundled != LIB:
@@ -1047,6 +1071,10 @@ def install(args=()):
 def uninstall():
     if not require_root():
         return 1
+    shortcut = BIN.with_name(SHORT_NAME)
+    if is_command_link(shortcut):
+        shortcut.unlink()
+        print(f'removed {shortcut}')
     for path in (HOOK, BIN):
         if path.is_symlink() or path.exists():
             path.unlink()
