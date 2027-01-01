@@ -6,16 +6,31 @@
 
 ## Target paths
 
-After a package installation or upgrade, the pacman hook passes matching paths to the script on standard input. In the table, `<root>` stands for either `/usr/lib` or `/opt`.
+In the table, `<root>` stands for `/usr/lib`, `/usr/lib64` or `/opt`.
 
 | Target | Matching paths | Stylesheet in the archive |
 | --- | --- | --- |
 | Firefox-based browsers | `<root>/<app>/browser/omni.ja` or `<root>/<app>/Browser/browser/omni.ja` | `chrome/browser/skin/classic/browser/browser.css` |
 | Thunderbird and Betterbird | `<root>/<app>/omni.ja` where the application directory is `thunderbird`, `betterbird` or either name with a `-bin` suffix | `chrome/classic/skin/classic/messenger/messenger.css`, requires the `thunderbird` plugin |
 
-Installation and scans without arguments also check `~/.local/share/torbrowser/tbb/*/tor-browser/Browser/browser/omni.ja` for Tor Browser Launcher installations. Tor Browser's own updater bypasses the pacman hook.
+Installation and scans without arguments also check `~/.local/share/torbrowser/tbb/*/tor-browser/Browser/browser/omni.ja` for Tor Browser Launcher installations. Tor Browser's own updater bypasses package hooks.
 
 Wine Gecko, Flatpak and Snap are unsupported. SeaMonkey 2.53 uses `#window-controls` in `navigator.css` and separate window controls. It lacks the Firefox title bar rules the patch needs.
+
+## Package hooks
+
+Automatic selection uses `ID` in `os-release` to choose a candidate, then checks the required tools and plugins. Installing a foreign package manager alone does not change the selection. On hosts with both DNF versions, the default follows the `dnf` executable. The installation record at `/usr/local/lib/kos-caption-buttons/install.json` stores the requested mode separately from the active backend. After an automatic fallback, the next install tries detection again.
+
+| Backend | Configuration file | Target selection |
+| --- | --- | --- |
+| pacman | `/etc/pacman.d/hooks/zz-kos-caption-buttons.hook` | `PostTransaction` receives matching paths from installs and upgrades through `NeedsTargets` |
+| APT | `/etc/apt/apt.conf.d/99-kos-caption-buttons` | `DPkg::Pre-Install-Pkgs` uses protocol version 2 and saves only package names scheduled for unpacking in `/run/kos-caption-buttons/apt-packages`. `DPkg::Post-Invoke` consumes that list and runs `dpkg-query -L`. Direct `dpkg -i` calls bypass this hook |
+| DNF4 | `/etc/dnf/plugins/post-transaction-actions.d/kos-caption-buttons.action` | `post-transaction-actions` filters incoming packages by name and file path, then runs `rpm -ql` |
+| DNF5 | `/etc/dnf/libdnf5-plugins/actions.d/kos-caption-buttons.actions` | `post_transaction` processes incoming packages on the host with `rpm -ql`. Logs go to standard error to keep the plugin protocol clear |
+
+Hooks process only transaction archives accepted by system plugins. An empty match exits immediately. Hooks skip browser discovery in home directories and still clear the relevant startup caches after a write. APT reports patch errors and lets the package transaction continue. Use `kos-cb doctor` to inspect the backend and hook file. If you edited a managed hook locally, back it up and move it aside before switching or uninstalling.
+
+Local package upgrades were tested in isolated environments on Arch Linux (pacman), Debian 13 (APT), AlmaLinux 9 (DNF4) and Fedora 44 (DNF5). Each test package included a synthetic `omni.ja`. After each upgrade, the hook reapplied the patch and the stylesheet matched the fixture byte for byte. The table below covers separate tests on actual browser archives.
 
 ## Archive validation and migration
 
@@ -29,10 +44,12 @@ The first four bytes of a Mozilla-optimized archive specify the preload length m
 
 ## Tested archives
 
-These [previous test results](https://github.com/SKJrpg/firefox-csd-buttons/blob/cc4795a0f1a194eb26723c7b09deaa37496971ee/README.md) cover copies of the archives from the versions listed below. Archive tests verify that the tool rewrites files correctly. Desktop behavior is checked separately.
+This table combines new checks with [previous test results](https://github.com/SKJrpg/firefox-csd-buttons/blob/cc4795a0f1a194eb26723c7b09deaa37496971ee/README.md) on archive copies from the versions listed below. Archive tests verify that the tool rewrites files correctly. Desktop behavior is checked separately.
 
 | Application and version | Layout or installation path | Results |
 | --- | --- | --- |
+| Debian 13 Firefox ESR 153.9.0esr-1~deb13u1 | `/usr/lib/firefox-esr` | Patched an archive extracted from the DEB, then verified that a second run skipped it |
+| Fedora 44 Firefox 162.0.2-1.fc44 | `/usr/lib64/firefox` | Patched an archive extracted from the RPM, then verified that a second run skipped it |
 | Firefox 161.0.1-1.1 and Zen Browser 1.25.1b-1 | Mozilla-optimized | First and repeat runs, migration and simulated upgrades passed. The preloaded entry set and the raw data of other entries stayed intact. The tool rejected invalid preload boundaries |
 | Floorp 12.21.4-1 | Standard ZIP | First and repeat runs, migration and simulated upgrades passed. Other entries retained their original raw data |
 | CachyOS LibreWolf 161.0.1, firefox-pure 160.0 and firefox-esr-bin 153.8 | `/usr/lib/librewolf`, `/usr/lib/firefox` and `/opt/firefox-esr`, respectively | Package copies passed first and repeat runs, CRC checks and layout validation |

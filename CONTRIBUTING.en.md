@@ -4,14 +4,21 @@
 
 [Back to the README](README.en.md) · [Plugin development](docs/plugins.en.md) · [Compatibility and test results](docs/compatibility.en.md)
 
-The project consists of a single executable script and separate plugins. The tests run on Linux with just the Python 3 standard library. During development, you can run the script from the repository root without installing the system hook.
+One command dispatches to separate runtime modules and application plugins. The unit tests run on Linux with the Python 3.9+ standard library. When available, `apt-config` also checks the APT hook syntax. During development, you can run the script from the repository root without installing the system hook.
 
 ## Where to make changes
 
 | Path | Purpose |
 | --- | --- |
-| [kos-caption-buttons](kos-caption-buttons) | Command-line interface, theme rendering, archive validation and rebuilding, installation and the pacman hook |
+| [kos-caption-buttons](kos-caption-buttons) | The `kos-cb` launcher loads modules by subcommand |
+| [lib/core/](lib/core/) | Target selection, theme rendering, archive validation and rebuilding, startup caches |
+| [lib/hooks/](lib/hooks/) | Host detection, backend selection, hook generation and transaction processing. Empty transactions exit immediately |
+| [lib/packages/](lib/packages/) | Local file lists from pacman, dpkg and RPM |
+| [lib/deployment/](lib/deployment/) | Installation, switching backends, rollback on deployment failure and removal |
+| [lib/diagnostics/](lib/diagnostics/) | Read-only `doctor` checks, independent of the installer and application plugins |
+| [lib/plugins.py](lib/plugins.py) | Application plugin loading order and interfaces |
 | [plugins/](plugins/) | Built-in browser support and optional plugins under `optional/`. See [plugin development](docs/plugins.en.md) |
+| [tests/test_hooks.py](tests/test_hooks.py) | Simulated hosts, transaction input, installation records and backend changes |
 | [tests/test_patch.py](tests/test_patch.py) | Command-line tests for standard ZIPs, Mozilla-optimized archives, compression, theme migration, invalid inputs and simulated upgrades |
 | [tests/test_plugins.py](tests/test_plugins.py) | Plugin discovery, startup caches and tests for installing, enabling, disabling and uninstalling in temporary directories |
 | [tests/fixtures/](tests/fixtures/) | CSS samples for byte-for-byte comparisons |
@@ -22,12 +29,13 @@ The project consists of a single executable script and separate plugins. The tes
 Run these commands from the repository root as a regular user. The tests build archives in temporary directories and run offline without an installed browser.
 
 ```sh
-python3 -B kos-cb --help
+./kos-cb --help
+./kos-cb doctor
 python3 -B -m unittest discover -s tests -v
 git diff --check
 ```
 
-[GitHub Actions](.github/workflows/tests.yml) checks the command-line entry point and runs the test suite on Python 3.12, 3.13 and 3.14 for pull requests and pushes to `main`. The tests simulate privileged installation operations and never install packages through pacman.
+[GitHub Actions](.github/workflows/tests.yml) checks the command-line entry point and runs the test suite on Python 3.12, 3.13 and 3.14 for pull requests and pushes to `main`. The tests simulate privileged installation operations and never run package installation transactions.
 
 ## Try it on a copy of the archive
 
